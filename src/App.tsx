@@ -5,6 +5,7 @@ import { Overview } from './pages/Overview';
 import { VideoWall, WallScreen } from './pages/wall/VideoWall';
 import { Alerts } from './pages/alerts/Alerts';
 import { Cameras } from './pages/cameras/Cameras';
+import { AreaPage, CameraManagement, GroupPage } from './pages/management/CameraManagement';
 import { Rules } from './pages/rules/Rules';
 import { Phone } from './pages/phone/Phone';
 import { AlertsSection, CameraSection, CamerasSection, Configuration, NewRuleSection, RuleSection, RulesSection, WallSection } from './pages/configuration/Configuration';
@@ -43,6 +44,10 @@ const router = createHashRouter([
         element: <Shell />,
         children: [
           { path: '/', element: <Overview /> },
+          // Camera Management is where the video wall used to be in the menu. The walls themselves are still set up in Configuration.
+          { path: '/management', element: <CameraManagement /> },
+          { path: '/management/area/:key', element: <AreaPage /> },
+          { path: '/management/group/:id', element: <GroupPage /> },
           { path: '/wall', element: <VideoWall /> },
           { path: '/wall/:wallId', element: <VideoWall /> },
           { path: '/alerts', element: <Alerts /> },

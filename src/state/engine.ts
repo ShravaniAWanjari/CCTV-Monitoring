@@ -123,6 +123,12 @@ function alertText(rule: Rule, zone: Zone | undefined): { title: string; detail:
       return { title: rule.name, detail: `Phone in use in ${zn} for ${seen}s${need}` };
     case 'down':
       return { title: rule.name, detail: `Person down in ${zn} for ${seen}s${need}` };
+    case 'collision':
+      return { title: rule.name, detail: `Collision in ${zn}${need}` };
+    case 'nearmiss':
+      return { title: rule.name, detail: `Near miss in ${zn}${need}` };
+    case 'spill':
+      return { title: rule.name, detail: `Liquid spill in ${zn} for ${seen}s${need}` };
   }
 }
 
@@ -186,6 +192,7 @@ function eventDetail(ev: BackendEvent, rule: Rule, where: string): string {
   if (ev.hazard) return `${ev.hazard === 'fire' ? 'Fire' : 'Smoke'} seen in ${ev.frames} of the last 8 analysed frames, in ${where}${back}`;
   switch (ev.condition ?? rule.condition) {
     case 'dwells':
+      if (ev.boxes && ev.boxes.length > 1) return `${ev.boxes.length} ${ev.subject === 'vehicle' ? 'vehicles' : 'people'} stayed in ${where} for ${seen} or more ${need}`;
       return `${who} stayed in ${where} for ${seen} ${need}${back}`;
     case 'outside':
       return `${who} ${where} for ${seen} ${need} · moved ${Math.round(ev.moved)}px${back}`;
@@ -220,6 +227,12 @@ function eventDetail(ev: BackendEvent, rule: Rule, where: string): string {
     }
     case 'down':
       return `Person down in ${where} for ${seen} ${need}${back}`;
+    case 'collision':
+      return `Collision in ${where}${back}`;
+    case 'nearmiss':
+      return `Near miss in ${where}${back}`;
+    case 'spill':
+      return `Liquid spill in ${where} for ${seen} ${need}${back}`;
     default:
       return `Inside ${where} for ${seen} ${need} · moved ${Math.round(ev.moved)}px${back}`;
   }
@@ -259,6 +272,7 @@ export function raiseFromEvent(ev: BackendEvent, rule: Rule, cam: Camera): Alert
     at: ev.at,
     state: 'new',
     box: ev.box,
+    boxes: ev.boxes,
     confidence: ev.confidence,
     snapshot: ev.snapshot,
     clip: ev.clip,

@@ -24,6 +24,9 @@ export const CONDITION_LABEL: Record<Condition, string> = {
   abandoned: 'object left behind',
   phone: 'uses a phone',
   down: 'falls and stays down',
+  collision: 'collides with another object',
+  nearmiss: 'near miss with a vehicle or person',
+  spill: 'liquid spill on the ground',
 };
 
 export const SCHEDULE_LABEL: Record<Schedule, string> = {
@@ -55,6 +58,9 @@ export const RULE_NAME: Record<Condition, string> = {
   abandoned: 'Left-behind object',
   phone: 'Phone use in restricted area',
   down: 'Person down',
+  collision: 'Collision',
+  nearmiss: 'Near miss',
+  spill: 'Oil or liquid spill',
 };
 export const defaultRuleName = (r: Pick<Rule, 'condition' | 'subject'>) =>
   r.condition === 'crowd' && r.subject === 'vehicle' ? 'Vehicle crowd restriction' : r.condition === 'dwells' && r.subject === 'vehicle' ? 'Vehicle dwell time' : RULE_NAME[r.condition];
@@ -64,7 +70,7 @@ export const SUBJECT_LABEL: Record<Subject, string> = { person: 'A person', vehi
 const secs = (n: number) => (n >= 60 && n % 60 === 0 ? `${n / 60}min` : `${n}s`);
 
 /** One sentence for what a rule watches for. */
-export function describeRule(r: Pick<Rule, 'subject' | 'condition' | 'durationSec' | 'ppe' | 'crowdOver'> & Partial<Pick<Rule, 'minPeople' | 'speedKmh'>>, zoneNames: string[]): string {
+export function describeRule(r: Pick<Rule, 'subject' | 'condition' | 'durationSec' | 'ppe' | 'crowdOver'> & Partial<Pick<Rule, 'minPeople' | 'speedKmh' | 'collisionPeople'>>, zoneNames: string[]): string {
   const names = zoneNames.join(' or ');
   const inZone = names ? `in ${names}` : 'in view';
   const subj = SUBJECT_LABEL[r.subject];
@@ -109,6 +115,12 @@ export function describeRule(r: Pick<Rule, 'subject' | 'condition' | 'durationSe
       return `A person using a phone ${inZone}${dur}`;
     case 'down':
       return `A person down ${inZone}${dur}`;
+    case 'collision':
+      return `A vehicle colliding with another vehicle${r.collisionPeople === false ? '' : ', object or person'} ${inZone}`.trimEnd();
+    case 'nearmiss':
+      return `A vehicle passing another vehicle${r.collisionPeople === false ? '' : ' or a person'} very close at speed ${inZone}`.trimEnd();
+    case 'spill':
+      return `Oil or liquid spilled ${inZone}${dur}`;
   }
 }
 
@@ -163,6 +175,12 @@ export function detectedText(r: Pick<Rule, 'subject' | 'condition' | 'ppe' | 'fi
       return `Person using a phone${at('in')}`;
     case 'down':
       return `Person down${at('in')}`;
+    case 'collision':
+      return `Collision${at('in')}`;
+    case 'nearmiss':
+      return `Near miss${at('in')}`;
+    case 'spill':
+      return `Liquid spill${at('in')}`;
   }
 }
 
@@ -211,15 +229,20 @@ export function draftRuleFromText(text: string, cameras: Camera[], areas: Area[]
   let condition: Condition = 'enters';
   let crowdOver = 0;
   const crowd = /(more than|over|above|exceeds?)\s+(\d+)\s*(people|persons|workers|men|vehicles|trucks|cars)?/.exec(t);
-  if (/\b(smoke|fire|flame)\b/.test(t)) condition = 'smoke';
+  if (/\bnear[- ]?miss(es)?\b/.test(t)) condition = 'nearmiss';
+  else if (/\b(spill|spills|spilled|spillage|leak|leaks|leaking|oil|fuel|hydraulic|liquid)\b/.test(t)) condition = 'spill';
+  else if (/\b(collid\w*|collision|crash\w*|hits?|struck|impact)\b/.test(t)) condition = 'collision';
+  else if (/\b(smoke|fire|flame)\b/.test(t)) condition = 'smoke';
   else if (crowd || /crowd/.test(t)) {
     condition = 'crowd';
     crowdOver = crowd ? Number(crowd[2]) : 6;
   } else if (/\b(phone|mobile|cellphone|texting|on a call)\b/.test(t)) condition = 'phone';
   else if (!/enter|inside|into|walks? in|goes in|in the|restricted/.test(t)) assumed.push('No action word found, so the rule fires when the subject enters the restricted area');
-  understood.push(`Condition: ${CONDITION_LABEL[condition].replace('N', String(crowdOver))}`);
+  if (condition === 'spill') subject = 'any';                 // a spill is about the ground, not a person or vehicle
+  if (condition === 'collision' || condition === 'nearmiss') subject = 'vehicle';         // vehicles colliding; people struck count too by default
+    understood.push(`Condition: ${CONDITION_LABEL[condition].replace('N', String(crowdOver))}`);
 
-  let durationSec = { enters: 1, outside: 5, dwells: 30, crosses: 0, 'no-ppe': 3, crowd: 30, smoke: 3, stopped: 60, near: 1, fewer: 30, absent: 30, wrongway: 0, tailgate: 0, speeding: 1, running: 2, abandoned: 60, phone: 3, down: 5 }[condition];
+  let durationSec = { enters: 1, outside: 5, dwells: 30, crosses: 0, 'no-ppe': 3, crowd: 30, smoke: 3, stopped: 60, near: 1, fewer: 30, absent: 30, wrongway: 0, tailgate: 0, speeding: 1, running: 2, abandoned: 60, phone: 3, down: 5, collision: 0, nearmiss: 0, spill: 10 }[condition];
   const s = /(\d+)\s*(s|sec|secs|second|seconds)\b/.exec(t);
   const m = /(\d+)\s*(m|min|mins|minute|minutes)\b/.exec(t);
   if (s) durationSec = Number(s[1]);
@@ -273,7 +296,7 @@ export function draftRuleFromText(text: string, cameras: Camera[], areas: Area[]
   }
 
   const report: ReportType | 'none' = priority === 'P1' ? 'Incident' : priority === 'P4' ? 'none' : subject === 'vehicle' || /lane/.test(t) ? 'Near miss' : 'Observation';
-  const classification: Classification = condition === 'smoke' ? 'Unsafe condition' : 'Unsafe act';
+  const classification: Classification = condition === 'smoke' || condition === 'spill' ? 'Unsafe condition' : 'Unsafe act';
 
   const rule = { subject, condition, durationSec, ppe, crowdOver, schedule, priority, report, classification, cameraIds, zoneIds, name: '' };
   rule.name = cap(describeRule(rule, best ? [best] : []).replace(/^A (person|vehicle) /, '$1 ').replace(/ for (\d+ (s|min)) or more$/, ' · $1+'));
@@ -302,6 +325,9 @@ const ACTION: Record<Condition, string> = {
   abandoned: 'Object checked and removed or returned to its owner.',
   phone: 'Person reminded that phones are not allowed here.',
   down: 'First aid sent to the person; supervisor told.',
+  collision: 'Vehicles stopped, people checked for injury, and the area made safe; supervisor told.',
+  nearmiss: 'Drivers and people involved spoken to; traffic route and speed checked; supervisor told.',
+  spill: 'Area cordoned off, spill contained with absorbent and the source found; environment team told.',
 };
 
 /** Drafts the report for an alert. */

@@ -4,19 +4,17 @@ import { Link, Outlet, useLocation, useNavigate } from 'react-router';
 import { SITE, USERS } from '../data/seed';
 import { resetAll } from '../lib/persist';
 import { AlertPopups } from './AlertPopups';
-import { canConfigure, isAdmin, isOpen, sessionStore, toast, useAlerts, useCameras, useMe, useRules, useSession } from '../state/store';
+import { canConfigure, isAdmin, isOpen, sessionStore, useAlerts, useCameras, useMe, useRules, useSession } from '../state/store';
 import { isActiveRule } from '../lib/usecases';
 import { Icon, Logo, type IconName } from './Icon';
 import { useConfirm } from './ui';
 import './Shell.css';
 
-const notInDemo = (_what: string) => toast('Not part of this demo');
-
 /** The screens of the app, in the order the tab bar shows them. `short` is the bottom bar's label on a phone. */
 type Tab = { to: string; label: string; short?: string; icon: IconName; end?: boolean; admin?: boolean; phone?: boolean };
 const TABS: Tab[] = [
   { to: '/', label: 'Overview', icon: 'dash', end: true, phone: true },
-  { to: '/wall', label: 'Video Wall', short: 'Wall', icon: 'wall', phone: true },
+  { to: '/management', label: 'Camera Management', short: 'Manage', icon: 'map', phone: true },
   { to: '/alerts', label: 'Alerts', icon: 'bell', phone: true },
   { to: '/cameras', label: 'Cameras', icon: 'cctv', phone: true },
   { to: '/rules', label: 'Rules', icon: 'rule' },
@@ -28,7 +26,6 @@ const isOn = (t: Tab, pathname: string) => (t.end ? pathname === t.to : pathname
 export function Shell() {
   const me = useMe();
   const [profile, setProfile] = useState(false);
-  const [bell, setBell] = useState(false);
   const [palette, setPalette] = useState(false);
   // ⌘K / Ctrl+K anywhere opens the command palette, as in most modern apps; "/" too, when not typing in a field.
   useEffect(() => {
@@ -48,7 +45,7 @@ export function Shell() {
 
   return (
     <div className="app">
-      <TopNav onBell={() => setBell(true)} onProfile={() => setProfile((v) => !v)} onSearch={() => setPalette(true)} />
+      <TopNav onProfile={() => setProfile((v) => !v)} onSearch={() => setPalette(true)} />
       <div className="main">
         <main className="content">
           <Outlet />
@@ -58,7 +55,6 @@ export function Shell() {
 
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
       {profile && <ProfileMenu onClose={() => setProfile(false)} />}
-      {bell && <NotificationsDrawer onClose={() => setBell(false)} />}
       <AlertPopups />
       <span className="sr-only">Signed in as {me.name}, {me.role}</span>
     </div>
@@ -66,11 +62,10 @@ export function Shell() {
 }
 
 /** The bar at the top: name, the screens as tabs (the open one underlined), search, alerts and the signed-in person. */
-function TopNav({ onBell, onProfile, onSearch }: { onBell: () => void; onProfile: () => void; onSearch: () => void }) {
+function TopNav({ onProfile, onSearch }: { onProfile: () => void; onSearch: () => void }) {
   const me = useMe();
   const alerts = useAlerts();
   const { pathname } = useLocation();
-  const mine = alerts.filter((a) => isOpen(a) && a.deliveries.some((d) => d.to === me.id)).length;
   const open = alerts.filter(isOpen).length;
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   return (
@@ -95,10 +90,6 @@ function TopNav({ onBell, onProfile, onSearch }: { onBell: () => void; onProfile
         <Icon name="search" size={17} />
         <span className="nav__search-text">Search</span>
         <kbd>{mac ? '⌘' : 'Ctrl'} K</kbd>
-      </button>
-      <button type="button" className="nav__icon" onClick={onBell} aria-label={`Notifications${mine ? `, ${mine} open alerts sent to you` : ''}`} title="Notifications">
-        <Icon name="bell" size={20} />
-        {mine > 0 && <span className="nav__badge">{mine > 99 ? '99+' : mine}</span>}
       </button>
       <button type="button" className="nav__user" onClick={onProfile} aria-label={`Signed in as ${me.name}, ${me.role}`}>
         <span className="nav__who">
@@ -313,78 +304,6 @@ function ProfileMenu({ onClose }: { onClose: () => void }) {
         </button>
         {confirm.dialog}
       </div>
-    </>
-  );
-}
-
-// The alerts panel the bell opens: action reviews and closures, repeated as you scroll.
-type QNote = { title: string; id?: string; owner: string; source: string; closure?: boolean };
-const NOTES: QNote[] = [
-  { title: 'Action Review ACT/1026/7480', id: 'ACT/1026/7480', owner: 'Martin Debeloz', source: '' },
-  { title: 'Action Review ACT/1026/7392', id: 'ACT/1026/7392', owner: 'Karthik M', source: 'OBR/1026/4429' },
-  { title: 'Action Review ACT/1026/7457', id: 'ACT/1026/7457', owner: 'Karthik M', source: 'OBR/1026/4440' },
-  { title: 'Action Close ACT/1026/7472', owner: 'Martin Debeloz', source: 'OBR/1026/4442', closure: true },
-  { title: 'Action Review ACT/1026/7408', id: 'ACT/1026/7408', owner: 'Karthik M', source: '' },
-];
-
-function NotificationsDrawer({ onClose }: { onClose: () => void }) {
-  const [rounds, setRounds] = useState(3);
-  const [all, setAll] = useState(false);
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [onClose]);
-  return (
-    <>
-      <div className="qn-scrim" onClick={onClose} />
-      <aside className="qn" role="dialog" aria-modal="true" aria-label="Alerts">
-        <div className="qn__head">
-          <span>2444 New Alert(s)</span>
-          <button type="button" className="qn__close" onClick={onClose} aria-label="Close">
-            <Icon name="close" size={24} stroke={1.8} />
-          </button>
-        </div>
-        <label className="qn__all">
-          <span>Select All</span>
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-        </label>
-        <div
-          className="qn__list"
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            if (el.scrollTop + el.clientHeight > el.scrollHeight - 400) setRounds((n) => n + 2);
-          }}
-        >
-          {Array.from({ length: rounds }, (_, r) =>
-            NOTES.map((n, i) => (
-              <article key={`${r}-${i}`} className={`qn__item${all ? ' is-picked' : ''}`}>
-                <button type="button" className="qn__more" aria-label="More" onClick={() => notInDemo('Alert actions')}>
-                  <span className="qn__dots" />
-                </button>
-                <h3>{n.title}</h3>
-                <p>
-                  {n.closure ? (
-                    <>
-                      This is a notification regarding an <strong>assigned action closure</strong> for below action details.
-                    </>
-                  ) : (
-                    'Please find the below details of the Action.'
-                  )}
-                </p>
-                <p className="qn__facts">
-                  Action ID: {n.id ? <a href={`#/${n.id}`} onClick={(e) => e.preventDefault()}>{n.id}</a> : '<>'}
-                  <br />
-                  Action Owner: {n.owner}
-                  <br />
-                  Source Event ID: {n.source}
-                </p>
-                {n.closure && <p>If there are any issues or delays, kindly escalate the matter to the reporting manager,</p>}
-              </article>
-            )),
-          )}
-        </div>
-      </aside>
     </>
   );
 }

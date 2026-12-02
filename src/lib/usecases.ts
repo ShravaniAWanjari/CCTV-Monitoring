@@ -4,8 +4,8 @@ import type { Condition, Rule, Subject } from '../data/types';
  *  read this file, so adding a use case back means moving it from PARKED_USECASES into DOES_WHAT. */
 
 /** What a rule looks for, as people pick it. Fire and smoke is a kind of its own: it is about neither a person nor a vehicle. */
-export type Looks = 'person' | 'vehicle' | 'fire-smoke';
-export const LOOKS_FOR: Record<Looks, string> = { person: 'Person', vehicle: 'Vehicle', 'fire-smoke': 'Fire & Smoke' };
+export type Looks = 'person' | 'vehicle' | 'fire-smoke' | 'spill';
+export const LOOKS_FOR: Record<Looks, string> = { person: 'Person', vehicle: 'Vehicle', 'fire-smoke': 'Fire & Smoke', spill: 'Liquid spill' };
 
 export interface DoesWhat {
   condition: Condition;
@@ -27,8 +27,11 @@ export const DOES_WHAT: Record<Looks, DoesWhat[]> = {
     { condition: 'dwells', label: 'Stays too long (dwell time)' },
     { condition: 'speeding', label: 'Over the speed limit' },
     { condition: 'crowd', label: 'Vehicle count' },
+    { condition: 'collision', label: 'Collides with another vehicle or object' },
+    { condition: 'nearmiss', label: 'Near miss with another vehicle or a person' },
   ],
   'fire-smoke': [{ condition: 'smoke', label: 'Fire or smoke detected' }],
+  spill: [{ condition: 'spill', label: 'Oil or liquid spill on the ground' }],
 };
 
 /** The conditions that can be chosen today. */
@@ -38,7 +41,8 @@ export const ACTIVE_CONDITIONS: Condition[] = [...new Set((Object.values(DOES_WH
  *  raised from them still make sense, but the rule lists and pickers leave them out. */
 export const isActiveRule = (r: Pick<Rule, 'condition'>) => ACTIVE_CONDITIONS.includes(r.condition);
 
-export const looksOf = (r: Pick<Rule, 'condition' | 'subject'>): Looks => (r.condition === 'smoke' ? 'fire-smoke' : r.subject === 'vehicle' ? 'vehicle' : 'person');
+export const looksOf = (r: Pick<Rule, 'condition' | 'subject'>): Looks =>
+  r.condition === 'smoke' ? 'fire-smoke' : r.condition === 'spill' ? 'spill' : r.condition === 'collision' || r.condition === 'nearmiss' || r.subject === 'vehicle' ? 'vehicle' : 'person';
 
 /** The "Does what" choices for what a rule looks for. A rule being edited that has a condition outside the list (an old one)
  *  keeps showing it, so the box is never blank. */
@@ -55,10 +59,13 @@ export const conditionLabel = (c: Condition): string => (Object.values(DOES_WHAT
 export function switchLooks(rule: Pick<Rule, 'condition' | 'subject'>, to: Looks, drawnZones: (fire: boolean) => string[]): Partial<Rule> {
   const wasFire = rule.condition === 'smoke';
   if (to === 'fire-smoke') return { condition: 'smoke', subject: 'any' as Subject, durationSec: 0, zoneIds: drawnZones(true), minFrames: 4, fireClasses: 'both' };
+  if (to === 'spill')
+    return { condition: 'spill', subject: 'any' as Subject, durationSec: 10, minFrames: 3, minConfidence: 0, repeatSec: 300, spillArea: 1, spillDarker: 20, zoneIds: wasFire ? drawnZones(false) : undefined };
   const condition = DOES_WHAT[to].some((d) => d.condition === rule.condition) ? rule.condition : DOES_WHAT[to][0].condition;
   const patch: Partial<Rule> = { condition, subject: to };
   // Leaving fire and smoke: its watch areas are of another kind, and a person or vehicle rule starts with the usual timing.
   if (wasFire) Object.assign(patch, { durationSec: 3, zoneIds: drawnZones(false), minFrames: 3 });
+  else if (rule.condition === 'spill') Object.assign(patch, { durationSec: 3, minFrames: 3, repeatSec: 120 });
   return patch;
 }
 
@@ -81,6 +88,23 @@ export const nearFields = {
   hint: 'Gap between the person and the vehicle, box to box. 1 is about 1.8 m: an arm\'s reach is 0.4, a car length is 2.5.',
   movingOnly: 'Only when the vehicle is moving',
   movingHint: 'Off also alerts for a person beside a parked vehicle, such as someone loading it.',
+};
+
+/** The fields for a collision rule. */
+export const collisionFields = {
+  people: 'People struck by a vehicle count too',
+  peopleHint: 'Off counts only vehicles colliding with each other or with equipment.',
+  hint: 'Two objects whose boxes touch on the same patch of ground, after closing in fast, with at least one moving. Parked vehicles side by side and vehicles driving in parallel do not count.',
+  nearMissHint: 'A vehicle passing another vehicle or a person very close and fast, and driving on, with no crash. Reported about 4 seconds after the pass, once it is clear it did not end in a crash.',
+};
+
+/** The fields for a spill rule. With no trained spill model yet, the area is compared with how it looks when clean. */
+export const spillFields = {
+  area: 'Smallest spill (% of the area)',
+  areaHint: 'A dark patch covering less of the drawn area than this is ignored.',
+  darker: 'Darker than clean ground (%)',
+  darkerHint: 'How much darker than the clean ground a patch must be. Lower catches thin spills and raises more false alarms (wet patches, stains).',
+  zoneHint: 'Draw the area to watch, such as under a crane or at a fuelling point. Where people or vehicles stand is left out, and a change of light over the whole area is ignored.',
 };
 
 /** The field for a gathering rule: the smallest group, packed together at one place, that raises the alert. */

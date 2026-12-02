@@ -15,6 +15,7 @@
 .camview__offline { color: var(--c-white); background: var(--c-red); z-index: 1; }
 
 .camview__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; user-select: none; }
+.camview__overlay { pointer-events: none; background: transparent; }
 .camview__nopic { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px; text-align: center; color: var(--c-grey); font-size: 12.5px; background: var(--q-night); }
 .camview__nopic small { color: var(--c-grey); font-size: 11px; }
 .camview__nopic--lost { color: var(--c-red); } .camview__nopic--lost small { color: var(--c-grey); }

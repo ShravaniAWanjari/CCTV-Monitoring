@@ -53,6 +53,26 @@ function repairAlertIds() {
 }
 repairAlertIds();
 
+/** Sample videos no longer shipped: the long berth 3 gate video, cut into one clip per use case (intrusion, vehicle dwell,
+ *  pedestrian vehicle proximity). A browser that saved its cameras before that still points those cameras at it, and sends
+ *  them to the detection service on connecting, which would then have no video for them. */
+const RETIRED_SAMPLES = ['5a3b1e000007'];
+
+/** A camera still on a retired sample video takes the shipped camera's video and zones (same camera id, so its rules and
+ *  alerts stay with it). Runs once when the console loads; a camera the user set up on such a video themselves is left. */
+function followShippedSamples() {
+  const retired = (c: Camera) => c.source?.kind === 'upload' && RETIRED_SAMPLES.includes(c.source.uploadId ?? '');
+  if (!cameraStore.get().some(retired)) return;
+  const shipped = new Map((setup()?.cameras ?? []).map((c) => [c.id, c]));
+  cameraStore.set((list) =>
+    list.map((c) => {
+      const s = shipped.get(c.id);
+      return retired(c) && s?.source ? { ...c, source: s.source, zones: s.zones, stream: s.stream, resolution: s.resolution, fps: s.fps } : c;
+    }),
+  );
+}
+followShippedSamples();
+
 
 /** Live people/vehicle counts per camera, from the engine. Memory only. */
 export const activityStore = createStore<Record<string, number>>('activity', {}, { persist: false });

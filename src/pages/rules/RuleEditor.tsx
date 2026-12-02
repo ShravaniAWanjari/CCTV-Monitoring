@@ -6,7 +6,7 @@ import { CameraView, CHANNEL, Choice, looseMatch, Modal, PRIORITY_NAME, Priority
 import { AREAS } from '../../data/seed';
 import type { Camera, Classification, Condition, Ppe, Priority, ReportType, Rule, Schedule } from '../../data/types';
 import { CONDITION_LABEL, defaultRuleName, describeRule, draftRuleFromText, SCHEDULE_LABEL, type RuleDraft } from '../../lib/assist';
-import { countField, doesWhatOptions, gatherField, nearFields, speedFields, LOOKS_FOR, looksOf, switchLooks, type Looks } from '../../lib/usecases';
+import { collisionFields, countField, doesWhatOptions, gatherField, nearFields, speedFields, spillFields, LOOKS_FOR, looksOf, switchLooks, type Looks } from '../../lib/usecases';
 import { apiUrl } from '../../lib/backend';
 import { duration, hm } from '../../lib/time';
 import { useMatches } from '../../state/bridge';
@@ -111,7 +111,7 @@ export function RuleEditor() {
   };
 
   const runBacktest = () => {
-    const base: Record<Condition, number> = { enters: 0.5, outside: 0.45, dwells: 0.35, crosses: 0.15, 'no-ppe': 0.7, crowd: 0.25, gathering: 0.25, smoke: 0.02, stopped: 0.35, near: 0.3, fewer: 0.3, absent: 0.2, wrongway: 0.1, tailgate: 0.1, speeding: 0.2, running: 0.3, abandoned: 0.1, phone: 0.3, down: 0.1 };
+    const base: Record<Condition, number> = { enters: 0.5, outside: 0.45, dwells: 0.35, crosses: 0.15, 'no-ppe': 0.7, crowd: 0.25, gathering: 0.25, smoke: 0.02, stopped: 0.35, near: 0.3, fewer: 0.3, absent: 0.2, wrongway: 0.1, tailgate: 0.1, speeding: 0.2, running: 0.3, abandoned: 0.1, phone: 0.3, down: 0.1, collision: 0.1, nearmiss: 0.1, spill: 0.05 };
     const seed = rule.cameraIds.join('').length + rule.durationSec * 7 + rule.zoneIds.length * 3;
     const factor = 1 / (1 + rule.durationSec / 12);
     const total = Math.round(base[rule.condition] * Math.max(1, chosen.length) * factor * (0.8 + (seed % 7) / 10));
@@ -314,6 +314,31 @@ export function RuleEditor() {
                 <input id="r-gap" className="input" type="number" min={1} value={rule.gapSec ?? 3} onChange={(e) => set({ gapSec: Math.max(1, Number(e.target.value)) })} />
               </div>
             )}
+            {(rule.condition === 'collision' || rule.condition === 'nearmiss') && (
+              <div className="field">
+                <label htmlFor="r-coll-people" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input id="r-coll-people" type="checkbox" checked={rule.collisionPeople !== false} onChange={(e) => set({ collisionPeople: e.target.checked })} />
+                  {collisionFields.people}
+                </label>
+                <span className="field__hint">
+                  {collisionFields.peopleHint} {rule.condition === 'nearmiss' ? collisionFields.nearMissHint : collisionFields.hint}
+                </span>
+              </div>
+            )}
+            {rule.condition === 'spill' && (
+              <div className="grid-2" style={{ gap: 12 }}>
+                <div className="field">
+                  <label htmlFor="r-spill-area">{spillFields.area}</label>
+                  <input id="r-spill-area" className="input" type="number" min={0.1} max={100} step={0.1} value={rule.spillArea ?? 1} onChange={(e) => set({ spillArea: Math.min(100, Math.max(0.1, Number(e.target.value) || 1)) })} />
+                  <span className="field__hint">{spillFields.areaHint}</span>
+                </div>
+                <div className="field">
+                  <label htmlFor="r-spill-dark">{spillFields.darker}</label>
+                  <input id="r-spill-dark" className="input" type="number" min={5} max={90} value={rule.spillDarker ?? 20} onChange={(e) => set({ spillDarker: Math.min(90, Math.max(5, Number(e.target.value) || 20)) })} />
+                  <span className="field__hint">{spillFields.darkerHint}</span>
+                </div>
+              </div>
+            )}
             {rule.condition === 'speeding' && (
               <div className="grid-2" style={{ gap: 12 }}>
                 <div className="field">
@@ -342,7 +367,7 @@ export function RuleEditor() {
               </div>
             )}
               <div className="grid-2">
-                {!isFire && (
+                {!isFire && rule.condition !== 'collision' && rule.condition !== 'nearmiss' && (
                   <div className="field gunit">
                     <label htmlFor="r-dur">For at least</label>
                     <input id="r-dur" className="input" type="number" min={0} value={rule.durationSec >= 120 && rule.durationSec % 60 === 0 ? rule.durationSec / 60 : rule.durationSec} onChange={(e) => set({ durationSec: Math.max(0, Number(e.target.value)) * (rule.durationSec >= 120 && rule.durationSec % 60 === 0 ? 60 : 1) }, 'duration')} />
@@ -620,7 +645,7 @@ const ago = (at: number) => {
 };
 
 /** Conditions the detection service runs for real. The others (protective equipment) are still simulated. */
-const REAL_CONDITIONS: Condition[] = ['enters', 'dwells', 'outside', 'crosses', 'crowd', 'gathering', 'stopped', 'near', 'fewer', 'absent', 'wrongway', 'tailgate', 'speeding', 'running', 'abandoned', 'phone', 'down'];
+const REAL_CONDITIONS: Condition[] = ['enters', 'dwells', 'outside', 'crosses', 'crowd', 'gathering', 'stopped', 'near', 'fewer', 'absent', 'wrongway', 'tailgate', 'speeding', 'running', 'abandoned', 'phone', 'down', 'collision', 'nearmiss', 'spill'];
 
 /** What the rule starts with when the condition is changed to one of these, so the form shows what the service will use. */
 export const CONDITION_DEFAULTS: Partial<Record<Condition, Partial<Rule>>> = {
@@ -640,6 +665,9 @@ export const CONDITION_DEFAULTS: Partial<Record<Condition, Partial<Rule>>> = {
   abandoned: { subject: 'any', durationSec: 60, minConfidence: 0.3, minFrames: 3, ownerPx: 150 },
   phone: { subject: 'any', durationSec: 2, minConfidence: 0.3, minFrames: 2, phoneConfidence: 0.35 },
   down: { subject: 'person', durationSec: 5, minConfidence: 0.3, minFrames: 3, repeatSec: 60 },
+  collision: { subject: 'vehicle', durationSec: 0, minConfidence: 0.3, minFrames: 1, repeatSec: 30, collisionPeople: true },
+  nearmiss: { subject: 'vehicle', durationSec: 0, minConfidence: 0.4, minFrames: 1, repeatSec: 30, collisionPeople: true },
+  spill: { subject: 'any', durationSec: 10, minConfidence: 0, minFrames: 3, repeatSec: 300, spillArea: 1, spillDarker: 20 },
 };
 const NO_ZONE_HINT: Partial<Record<Condition, string>> = {
   enters: 'None picked: people anywhere in the view count, outside the drawn zones too',
@@ -659,6 +687,9 @@ const NO_ZONE_HINT: Partial<Record<Condition, string>> = {
   abandoned: 'None picked: an object left anywhere in the view counts. Pick a walkway to flag obstructions there',
   phone: 'None picked: a phone in use anywhere in the view counts',
   down: 'None picked: a person down anywhere in the view counts',
+  collision: 'None picked: a collision anywhere in the view counts',
+  nearmiss: 'None picked: a near miss anywhere in the view counts',
+  spill: 'Pick the area to watch, such as under a crane or at a fuelling point. With none picked the whole view is watched',
 };
 const REPEAT_HINT: Partial<Record<Condition, string>> = {
   crosses: 'After an alert, the same person crossing the same line raises no new one for this long.',

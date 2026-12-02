@@ -71,8 +71,12 @@ async function connect() {
   if (cursor.epoch === '') {
     // A browser opening the site for the first time (or after a reset) starts from the shipped demo: the alerts the service caught
     // before it arrived are not poured in. Only what the cameras detect from now on shows up.
-    const now = await backend.poll(Number.MAX_SAFE_INTEGER);
-    cursorStore.set(() => ({ epoch, seq: now.next }));
+    // DEMO: except the alerts of the sample videos. Each is analysed once, usually before anyone opens the site, so without them
+    // a visitor would never see those alerts; they are raised now, as if just seen (repeats of one rule fold into one alert).
+    const all = await backend.poll(0);
+    const at = Date.now();
+    for (const ev of all.events) if (ev.sample) ingest({ ...ev, at });
+    cursorStore.set(() => ({ epoch, seq: all.next }));
   } else if (cursor.epoch !== epoch) cursorStore.set(() => ({ epoch, seq: 0 }));
   // Things removed while the service was away go first, then everything else is added or updated (never removed).
   const gone = removalStore.get();

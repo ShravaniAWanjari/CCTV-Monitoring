@@ -6,7 +6,7 @@ import type { Classification, Ppe, Priority, ReportType, Rule, Schedule } from '
 import { CONDITION_LABEL, defaultRuleName, describeRule, draftRuleFromText, SCHEDULE_LABEL, type RuleDraft } from '../../lib/assist';
 import { nextRuleId, saveRule, toast, useCameras, useMe, useRules } from '../../state/store';
 import { CONDITION_DEFAULTS, EXAMPLES, useZoneOptions } from './RuleEditor';
-import { countField, doesWhatOptions, gatherField, nearFields, speedFields, LOOKS_FOR, looksOf, switchLooks, type Looks } from '../../lib/usecases';
+import { collisionFields, countField, doesWhatOptions, gatherField, nearFields, speedFields, spillFields, LOOKS_FOR, looksOf, switchLooks, type Looks } from '../../lib/usecases';
 
 const DURATIONS = [0, 1, 3, 5, 10, 15, 30, 60, 120, 300, 600];
 const secs = (n: number) => (n === 0 ? 'Straight away' : n >= 60 && n % 60 === 0 ? `${n / 60}min` : `${n}s`);
@@ -231,6 +231,27 @@ export function NewRulePanel({ onClose, inline, forCamera, onCreated }: { onClos
             </div>
           </div>
         )}
+        {(rule.condition === 'collision' || rule.condition === 'nearmiss') && (
+          <div className="field">
+            <label htmlFor="nr-coll-people" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input id="nr-coll-people" type="checkbox" checked={rule.collisionPeople !== false} onChange={(e) => set({ collisionPeople: e.target.checked })} />
+              {collisionFields.people}
+            </label>
+            <span className="field__hint">{collisionFields.peopleHint}</span>
+          </div>
+        )}
+        {rule.condition === 'spill' && (
+          <div className="newrule__pair">
+            <div className="field">
+              <label htmlFor="nr-spill-area">{spillFields.area}</label>
+              <input id="nr-spill-area" className="input" type="number" min={0.1} max={100} step={0.1} value={rule.spillArea ?? 1} onChange={(e) => set({ spillArea: Math.min(100, Math.max(0.1, Number(e.target.value) || 1)) })} />
+            </div>
+            <div className="field">
+              <label htmlFor="nr-spill-dark">{spillFields.darker}</label>
+              <input id="nr-spill-dark" className="input" type="number" min={5} max={90} value={rule.spillDarker ?? 20} onChange={(e) => set({ spillDarker: Math.min(90, Math.max(5, Number(e.target.value) || 20)) })} />
+            </div>
+          </div>
+        )}
         {rule.condition === 'gathering' && (
           <div className="field">
             <label htmlFor="nr-gather">{gatherField.label}</label>
@@ -240,7 +261,7 @@ export function NewRulePanel({ onClose, inline, forCamera, onCreated }: { onClos
         )}
 
         <div className="newrule__pair">
-          {!isFire && (
+          {!isFire && rule.condition !== 'collision' && rule.condition !== 'nearmiss' && (
             <Choice id="nr-dur" label="For At Least" value={rule.durationSec} onChange={(durationSec) => set({ durationSec })} options={[...new Set([...DURATIONS, rule.durationSec])].sort((a, b) => a - b).map((n) => ({ value: n, label: secs(n) }))} />
           )}
           <Choice id="nr-when" label="When" value={rule.schedule} onChange={(schedule) => set({ schedule })} options={(Object.keys(SCHEDULE_LABEL) as Schedule[]).map((s) => ({ value: s, label: SCHEDULE_LABEL[s] }))} />

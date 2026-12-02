@@ -142,3 +142,25 @@
   --q-dock-w: 78px;
   --q-page-max: none;
 }
+
+/* Map illustration (Camera Management). Mixed from the original palette here at :root, so they keep the original shades
+   even inside .gyt, which remaps --c-blue, --c-green and --c-orange to greys. Status colours: red critical, orange
+   warning, green normal, grey offline. */
+:root {
+  --m-water: color-mix(in srgb, var(--c-blue) 22%, var(--c-white));
+  --m-land: color-mix(in srgb, var(--c-green) 16%, var(--c-white));
+  --m-land-mark: color-mix(in srgb, var(--c-green) 38%, var(--c-white));
+  --m-island: color-mix(in srgb, var(--c-light) 30%, var(--c-white));
+  --m-edge: color-mix(in srgb, var(--c-grey) 45%, var(--c-white));
+  --m-road: color-mix(in srgb, var(--c-grey) 24%, var(--c-white));
+  --m-bldg: color-mix(in srgb, var(--c-grey) 42%, var(--c-white));
+  --m-ship: var(--c-menu-bg);
+  --m-box-a: color-mix(in srgb, var(--c-blue) 62%, var(--c-white));
+  --m-box-b: color-mix(in srgb, var(--c-green) 58%, var(--c-white));
+  --m-box-c: color-mix(in srgb, var(--c-orange) 52%, var(--c-white));
+  --m-ok: var(--c-green);
+  --m-warn: var(--c-orange);
+  --m-obs: var(--c-yellow);
+  --m-crit: var(--c-red);
+  --m-off: color-mix(in srgb, var(--c-grey) 55%, var(--c-white));
+}
