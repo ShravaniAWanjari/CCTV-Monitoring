@@ -96,25 +96,25 @@
    "zones": [
     {
      "id": "GTE-51-Z-1",
-     "name": "Crossing area",
+     "name": "Dock 4 quay",
      "purpose": "restricted",
      "kind": "polygon",
      "points": [
       [
-       2.4,
-       63.5
+       0,
+       0
       ],
       [
-       33.9,
-       51.1
+       100,
+       0
       ],
       [
-       97.7,
-       55.4
+       100,
+       100
       ],
       [
-       86.5,
-       88.3
+       0,
+       100
       ]
      ]
     }
@@ -1607,7 +1607,7 @@
   },
   {
    "id": "R-17",
-   "name": "Large Crowd Gathering",
+   "name": "People Count Limit Exceeded",
    "cameraIds": [
     "GTE-51"
    ],
@@ -1615,17 +1615,15 @@
     "GTE-51-Z-1"
    ],
    "subject": "person",
-   "condition": "gathering",
-   "durationSec": 2,
-   "minFrames": 2,
+   "condition": "crowd",
+   "durationSec": 1,
+   "minFrames": 1,
    "minConfidence": 0.3,
    "repeatSec": 10,
-   "crowdOver": 6,
-   "minPeople": 8,
+   "crowdOver": 4,
    "schedule": "always",
    "mode": "live",
-   "priority": "P3",
-   "gatherReach": 1.0
+   "priority": "P3"
   },
   {
    "id": "R-18",
