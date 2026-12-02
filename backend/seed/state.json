@@ -132,34 +132,30 @@
    "name": "Berth 2 · night apron",
    "zones": [
     {
-     "id": "QUA-133-Z-1",
-     "name": "Apron area",
+     "id": "QUA-133-Z-mx633qfpx",
+     "name": "Risk prone area",
      "purpose": "restricted",
      "kind": "polygon",
      "points": [
       [
-       23.6,
-       35.4
+       31.6,
+       11.8
       ],
       [
-       12.1,
-       98.6
+       0.1,
+       32.7
       ],
       [
-       98.3,
-       99.0
+       0.5,
+       98.8
       ],
       [
-       99.3,
-       46.4
+       69.4,
+       99.5
       ],
       [
-       70.6,
-       38.6
-      ],
-      [
-       41.4,
-       33.3
+       52.5,
+       9.3
       ]
      ]
     }
@@ -1481,15 +1477,15 @@
     "QUA-133"
    ],
    "zoneIds": [
-    "QUA-133-Z-1"
+    "QUA-133-Z-mx633qfpx"
    ],
    "subject": "person",
    "condition": "crowd",
-   "durationSec": 5,
-   "minFrames": 2,
+   "durationSec": 1,
+   "minFrames": 1,
    "minConfidence": 0.3,
    "repeatSec": 10,
-   "crowdOver": 6,
+   "crowdOver": 4,
    "schedule": "always",
    "mode": "live",
    "priority": "P3"
