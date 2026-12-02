@@ -4,11 +4,9 @@
  *  and `fileName` the clip name shown for it. */
 export const SAMPLE_VIDEOS = [
   { id: '5a3b1e000005', label: 'Fire and Smoke Detection Sample', cameraName: 'Berth 4 · deck fire watch', fileName: 'berth-4-deck-fire-watch.mp4' },
-  { id: '5a3b1e000006', label: 'Fire and Smoke Detection Sample 2', cameraName: 'Berth 5 · deck fire watch', fileName: 'berth-5-deck-fire-watch.mp4' },
   { id: '5a3b1e00000f', label: 'Intrusion Detection Sample', cameraName: 'Berth 3 · access gate', fileName: 'berth-3-access-gate.mp4' },
   { id: '5a3b1e000010', label: 'Vehicle Dwell Time Sample', cameraName: 'Berth 3 · vehicle marshalling lane', fileName: 'berth-3-marshalling-lane.mp4' },
   { id: '5a3b1e000011', label: 'Pedestrian Vehicle Proximity Sample', cameraName: 'Berth 3 · vehicle lane pedestrians', fileName: 'berth-3-vehicle-lane.mp4' },
-  { id: '5a3b1e000004', label: 'Fire and Smoke Detection Sample 3', cameraName: 'Berth 6 · deck fire watch', fileName: 'berth-6-deck-fire-watch.mp4' },
   { id: '5a3b1e000008', label: 'People Count Limit Exceeded Sample', cameraName: 'Gate · pedestrian crossing', fileName: 'gate-pedestrian-crossing.mp4' },
   { id: '5a3b1e000009', label: 'Crowd Limit Exceeded Sample', cameraName: 'Berth 2 · night apron', fileName: 'berth-2-night-apron.mp4' },
   { id: '5a3b1e00000a', label: 'Phone Usage Sample', cameraName: 'Gate · guard post', fileName: 'gate-guard-post.mp4' },
