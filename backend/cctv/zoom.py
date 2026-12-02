@@ -46,11 +46,12 @@ def merge(phones, extra):
     return np.array(keep, dtype=np.float32).reshape(-1, 6)
 
 
-def zoom_phones(detector, frame, person_boxes):
-    """Phones found by looking closer at small people: an (n, 6) array (x1 y1 x2 y2 confidence class) in picture pixels."""
+def zoom_phones(detector, frame, person_boxes, limit=None):
+    """Phones found by looking closer at small people: an (n, 6) array (x1 y1 x2 y2 confidence class) in picture pixels.
+    `limit`: at most this many people, the biggest first."""
     height, width = frame.shape[:2]
     found = []
-    for x1, y1, x2, y2 in zoom_boxes(person_boxes, width, height):
+    for x1, y1, x2, y2 in zoom_boxes(person_boxes, width, height)[:limit]:
         crop = frame[y1:y2, x1:x2]
         scale = min(ZOOM_MAX_SCALE, ZOOM_TARGET / max(crop.shape[:2]))
         if scale < 1.3:

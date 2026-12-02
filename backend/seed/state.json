@@ -48,7 +48,7 @@
    "source": {
     "kind": "upload",
     "url": "",
-    "uploadId": "5a3b1e000007",
+    "uploadId": "5a3b1e00000f",
     "user": "",
     "password": ""
    }
@@ -274,7 +274,7 @@
    "source": {
     "kind": "upload",
     "url": "",
-    "uploadId": "5a3b1e000007",
+    "uploadId": "5a3b1e000010",
     "user": "",
     "password": ""
    }
@@ -285,25 +285,25 @@
    "zones": [
     {
      "id": "GTE-54-Z-1",
-     "name": "Vehicle lane",
+     "name": "Walkway and lane",
      "purpose": "restricted",
      "kind": "polygon",
      "points": [
       [
-       10.0,
-       50.0
+       33.0,
+       25.0
       ],
       [
-       85.0,
-       50.0
+       100.0,
+       25.0
       ],
       [
-       85.0,
-       98.0
+       100.0,
+       100.0
       ],
       [
-       10.0,
-       98.0
+       36.0,
+       100.0
       ]
      ]
     }
@@ -311,7 +311,122 @@
    "source": {
     "kind": "upload",
     "url": "",
-    "uploadId": "5a3b1e000007",
+    "uploadId": "5a3b1e000011",
+    "user": "",
+    "password": ""
+   }
+  },
+  {
+   "id": "SPL-01",
+   "name": "Berth 1 · fuel hose quay",
+   "zones": [
+    {
+     "id": "SPL-01-Z-1",
+     "name": "Quay deck under the hose",
+     "purpose": "restricted",
+     "kind": "polygon",
+     "points": [
+      [
+       2,
+       98
+      ],
+      [
+       2,
+       62
+      ],
+      [
+       14,
+       42
+      ],
+      [
+       62,
+       36
+      ],
+      [
+       64,
+       98
+      ]
+     ]
+    }
+   ],
+   "source": {
+    "kind": "upload",
+    "url": "",
+    "uploadId": "5a3b1e00000c",
+    "user": "",
+    "password": ""
+   }
+  },
+  {
+   "id": "YRD-242",
+   "name": "Yard · forklift and utility lane",
+   "zones": [
+    {
+     "id": "YRD-242-Z-1",
+     "name": "Yard lanes",
+     "purpose": "restricted",
+     "kind": "polygon",
+     "points": [
+      [
+       0,
+       20
+      ],
+      [
+       100,
+       20
+      ],
+      [
+       100,
+       100
+      ],
+      [
+       0,
+       100
+      ]
+     ]
+    }
+   ],
+   "source": {
+    "kind": "upload",
+    "url": "",
+    "uploadId": "5a3b1e00000d",
+    "user": "",
+    "password": ""
+   }
+  },
+  {
+   "id": "YRD-243",
+   "name": "Yard · forklift crossing",
+   "zones": [
+    {
+     "id": "YRD-243-Z-1",
+     "name": "Crossing",
+     "purpose": "restricted",
+     "kind": "polygon",
+     "points": [
+      [
+       0,
+       0
+      ],
+      [
+       100,
+       0
+      ],
+      [
+       100,
+       100
+      ],
+      [
+       0,
+       100
+      ]
+     ]
+    }
+   ],
+   "source": {
+    "kind": "upload",
+    "url": "",
+    "uploadId": "5a3b1e00000e",
     "user": "",
     "password": ""
    }
@@ -1590,10 +1705,71 @@
    "minConfidence": 0.45,
    "repeatSec": 30,
    "nearHeights": 1.0,
-   "nearMovingOnly": false,
+   "nearMovingOnly": true,
    "schedule": "always",
    "mode": "live",
    "priority": "P3"
+  },
+  {
+   "id": "R-22",
+   "name": "Oil or Liquid Spill",
+   "subject": "any",
+   "condition": "spill",
+   "durationSec": 2,
+   "minFrames": 3,
+   "minConfidence": 0,
+   "repeatSec": 300,
+   "spillArea": 1,
+   "spillDarker": 20,
+   "priority": "P2",
+   "cameraIds": [
+    "SPL-01"
+   ],
+   "zoneIds": [
+    "SPL-01-Z-1"
+   ],
+   "schedule": "always",
+   "mode": "live"
+  },
+  {
+   "id": "R-23",
+   "name": "Vehicle Collision",
+   "subject": "vehicle",
+   "condition": "collision",
+   "durationSec": 0,
+   "minFrames": 1,
+   "minConfidence": 0.3,
+   "repeatSec": 30,
+   "collisionPeople": true,
+   "priority": "P1",
+   "cameraIds": [
+    "YRD-242"
+   ],
+   "zoneIds": [
+    "YRD-242-Z-1"
+   ],
+   "schedule": "always",
+   "mode": "live"
+  },
+  {
+   "id": "R-24",
+   "name": "Vehicle Near Miss",
+   "subject": "vehicle",
+   "condition": "nearmiss",
+   "durationSec": 0,
+   "minFrames": 1,
+   "minConfidence": 0.4,
+   "repeatSec": 30,
+   "collisionPeople": true,
+   "priority": "P2",
+   "cameraIds": [
+    "YRD-243"
+   ],
+   "zoneIds": [
+    "YRD-243-Z-1"
+   ],
+   "schedule": "always",
+   "mode": "live"
   }
  ]
 }

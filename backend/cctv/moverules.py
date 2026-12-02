@@ -40,6 +40,8 @@ NEAR_HEIGHTS = 1.0                         # default: within this many person he
 PERSON_MOVE_HEIGHTS = 0.4                 # a person who never moved this far (in their own heights) is a sign, pole or flag the detector
                                            # calls a person, not someone to alert on: one such "person" at a car park exit gave 20 alerts
 VEHICLE_MOVING_WIDTHS = 0.3                # a vehicle whose centre goes this many of its own widths in a second is moving
+VEHICLE_FAST_WIDTHS = 0.8                 # judged on one frame alone, a vehicle counts as moving only this fast (box wobble stays below it)
+SPEED_WINDOW = 1.0                        # seconds a vehicle's speed is measured over
 OWNER_PX = 150.0                           # default: an object this close to a person still has someone with it
 OBJECT_WOBBLE_PX = 10.0                    # a still object's box moves this much from noise alone
 TRAIL_SECONDS = 3.0
@@ -191,44 +193,84 @@ class NearRule(_SustainedRule):
         self.near_heights = near_heights        # when set, "near" is this many person heights instead of near_px pixels
         self.moving_only = moving_only          # False: a person beside a parked vehicle counts too
         self.vehicles = {}
-        self._previous = (None, [])             # (seconds, [(x1, y1, x2, y2)]) of the vehicles in the last frame
+        self._history = deque()                 # (seconds, [(x1, y1, x2, y2)]) of the vehicles, over the last second or so
+        self._fast_last = []                    # vehicles measured as moving in the last frame
         self._origin = {}                       # person track id -> (foot x, foot y) where it was first seen
 
     def _speeds(self, seconds, boxes):
-        """Each vehicle's speed in its own widths a second, from the nearest vehicle of about its size in the last frame. The
-        vehicle tracker follows by overlap, which a vehicle at a few frames a second leaves behind, so its id says nothing
-        about motion; the size check stops a vehicle being matched to its neighbour."""
-        last_t, last = self._previous
-        self._previous = (seconds, list(boxes))
+        """Each vehicle's speed in its own widths a second, or None when it cannot be told. The vehicle tracker follows by
+        overlap, which a vehicle at a few frames a second leaves behind, so its id says nothing about motion; vehicles are
+        matched by place and size instead.
+
+        Measured over about a second, against the nearest vehicle of about its size then (the slowest reading over the
+        frames 0.6 to 1.3 seconds back, as the detector misses a vehicle now and then): a parked vehicle's box wobbles by
+        a few pixels from frame to frame, which over one frame reads as slow driving but does not add up over a second. A
+        vehicle too fast to be matched a second later is judged on the last frame alone, and only when it is clearly fast
+        and nothing of its size stood where it is now a second ago (so a parked vehicle the detector missed for a frame and
+        then matched to its neighbour is not taken for a moving one)."""
+        history = self._history
+        history.append((seconds, list(boxes)))
+        while history and seconds - history[0][0] > SPEED_WINDOW + 0.5:
+            history.popleft()
+        last = history[-2] if len(history) >= 2 else None
+        # every frame from 0.6 to 1.3 seconds back: the detector misses a vehicle now and then, so one of them may lack it
+        earlier = [h for h in history if SPEED_WINDOW * 0.6 <= seconds - h[0] <= SPEED_WINDOW + 0.3]
+        recent_frames = [h for h in history if 0.3 <= seconds - h[0] < SPEED_WINDOW * 0.6]
         speeds = []
         for b in boxes:
             w = max(1.0, b[2] - b[0])
-            best = None
-            if last_t is not None and seconds > last_t:
-                for q in last:
-                    wq = q[2] - q[0]
-                    d = math.hypot((b[0] + b[2] - q[0] - q[2]) / 2, (b[1] + b[3] - q[1] - q[3]) / 2)
-                    if d <= 1.6 * w and 0.7 <= wq / w <= 1.4 and (best is None or d < best):
-                        best = d
-                if best is not None:
-                    best = best / w / (seconds - last_t)
-            speeds.append(best)
+            found = [v for v in (self._nearest(b, h, seconds, reach=1.6 * w * (seconds - h[0])) for h in earlier) if v is not None]
+            steady = min(found) if found else None      # if it stood about here in any of them, it is not driving
+            if steady is None and any(self._nearest(b, h, seconds, reach=0.15 * w) is not None for h in list(history)[:-1]):
+                steady = 0.0                            # too soon to say over a second, but it stood just here a moment ago
+            if steady is not None and steady >= VEHICLE_MOVING_WIDTHS:
+                # cross-check over the last half second: a parked vehicle the detector missed for a whole second is matched to
+                # a neighbour then, but it stood still just now
+                recent = [v for v in (self._nearest(b, h, seconds, reach=1.6 * w * (seconds - h[0])) for h in recent_frames) if v is not None]
+                if recent and min(recent) < VEHICLE_MOVING_WIDTHS / 2:
+                    steady = min(recent)
+            if steady is not None:
+                speeds.append(steady)
+                continue
+            quick = self._nearest(b, last, seconds, reach=1.6 * w)
+            speeds.append(quick if quick is not None and quick >= VEHICLE_FAST_WIDTHS else None)
         return speeds
+
+    @staticmethod
+    def _nearest(b, frame, seconds, reach):
+        """Widths a second from `b` to the nearest vehicle of about its size in `frame` (seconds, boxes), within `reach` px."""
+        if frame is None or seconds <= frame[0]:
+            return None
+        w = max(1.0, b[2] - b[0])
+        best = None
+        for q in frame[1]:
+            d = math.hypot((b[0] + b[2] - q[0] - q[2]) / 2, (b[1] + b[3] - q[1] - q[3]) / 2)
+            if d <= reach and 0.7 <= (q[2] - q[0]) / w <= 1.4 and (best is None or d < best):
+                best = d
+        return None if best is None else best / w / (seconds - frame[0])
 
     def update(self, seconds, tracks):
         """The alert is on the person; it carries `distance` (pixels, box to box) and the vehicle's id."""
         info, events = {}, []
         vehicles = [t for t in tracks if kind_of(int(t[0])) == 'vehicle']
-        moving = []
+        moving, fast_now = [], []
         speeds = self._speeds(seconds, [t[1:5] for t in vehicles])
         for (tid, x1, y1, x2, y2, conf), speed in zip(vehicles, speeds):
             trail = self.vehicles.setdefault(int(tid), _Watch())
             trail.last_seen = seconds
             trail.trail.add(seconds, _foot(x1, y1, x2, y2), y2 - y1)
-            if (not self.moving_only or trail.trail.moved(seconds) >= MOVING_PX * self.scale
-                    or (speed is not None and speed >= VEHICLE_MOVING_WIDTHS)):
-                moving.append((int(tid), (x1, y1, x2, y2)))
+            box = (x1, y1, x2, y2)
+            fast = speed is not None and speed >= VEHICLE_MOVING_WIDTHS
+            if fast:
+                fast_now.append(box)
+            # Measured moving in this frame and the last, about here: a parked vehicle the detector sees only now and then
+            # can measure as moving once (matched to a neighbour), but a vehicle that is driving is seen frame after frame.
+            confirmed = fast and any(math.hypot((x1 + x2 - q[0] - q[2]) / 2, (y1 + y2 - q[1] - q[3]) / 2) <= 1.6 * max(1.0, x2 - x1)
+                                     for q in self._fast_last)
+            if not self.moving_only or trail.trail.moved(seconds) >= MOVING_PX * self.scale or confirmed:
+                moving.append((int(tid), box))
             info[int(tid)] = _info()
+        self._fast_last = fast_now
         for tid, x1, y1, x2, y2, conf in tracks:
             tid = int(tid)
             if kind_of(tid) != 'person':
@@ -556,6 +598,278 @@ class PhoneRule(_SustainedRule):
         return info, events
 
 
+# ── two objects colliding ───────────────────────────────────────────────────────────────────────────────────────────
+COLLIDE_TOUCH = 0.05            # boxes this close, in the smaller one's widths, are touching (0: they meet or overlap)
+COLLIDE_NEAR = 0.5              # this close and closing in: about to touch (the detector may see the two as one box next);
+                                # at a low frame rate, also any gap they would close within three frames
+COLLIDE_SAME_GROUND = 0.35      # bottom edges this close, in the taller one's heights: standing on the same patch of ground
+COLLIDE_CLOSING = 0.3           # the gap shrank at least this many widths (of the smaller one) a second just before
+COLLIDE_MOVING = 0.15           # and at least one of them moved this many of its own widths a second
+COLLIDE_WINDOW = 1.0            # seconds looked back over for closing in and moving
+COLLIDE_GROWTH = 1.6            # the same object looks at most this many times bigger or smaller half a second apart; more over longer
+COLLIDE_GROWTH_MAX = 2.5        # time (a vehicle driving at the camera), never past this
+COLLIDE_IMPACT = 0.25           # the striker still moved this many of its widths a second just before contact: a forklift
+                                # easing up to a truck to load has slowed to a crawl by then, a crash has not
+COLLIDE_KNOCKED = 0.5           # a struck object that stood still and is then shoved this many of its widths away, or a
+COLLIDE_FELL = 0.6              # struck person whose box drops to this share of its height (down), is a crash even if the
+                                # striker drives on (a hit-and-run)
+NEAR_MISS_GROUND = 0.7          # the near-miss rule: passing close at slightly different depths is what a near miss is, so the
+                                # same-ground test allows this many heights of the SMALLER of the two (a big forklift in front
+                                # must not pair with a small worker or truck far behind it); a fast pass within COLLIDE_NEAR
+                                # widths counts without touching, and between two vehicles both must be moving (driving past
+                                # a parked vehicle, or a stack of crates the detector calls one, is not a near miss)
+COLLIDE_MIN_PX = 24             # objects narrower than this (far off) are too small to judge a collision on
+COLLIDE_MERGED = 0.7            # one box covering this much of each of two vehicles about to touch: the detector merged them
+COLLIDE_SETTLE = 1.0            # after contact, wait this long, then watch this long again (COLLIDE_SETTLE) whether the
+COLLIDE_STAYED = 0.6            # striker is still there: a box covering this much of where it hit, in at least half the frames.
+                                # A crash stops it; in a near miss whose boxes only touched in the picture it drives on.
+
+
+def _cover(q, box):
+    """How much of `box` the box `q` covers (0 to 1)."""
+    w = max(0.0, min(q[2], box[2]) - max(q[0], box[0]))
+    h = max(0.0, min(q[3], box[3]) - max(q[1], box[1]))
+    return w * h / max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+
+
+def _merged(q, a, b):
+    """Whether box `q` is the detector seeing vehicles `a` and `b` (as they were just before) as one: it covers most of each,
+    or, when they moved on a lot since (a low frame rate), it spans the gap they were closing and is much wider than either."""
+    if _cover(q, a) >= COLLIDE_MERGED and _cover(q, b) >= COLLIDE_MERGED:
+        return True
+    left, right = (a, b) if a[0] + a[2] <= b[0] + b[2] else (b, a)
+    span = (min(left[2], right[0]), max(left[1], right[1]), max(left[2], right[0]), min(left[3], right[3]))   # the gap between them
+    return (q[0] <= span[0] and q[2] >= span[2] and q[1] <= (span[1] + span[3]) / 2 <= q[3]
+            and q[2] - q[0] >= 1.3 * max(a[2] - a[0], b[2] - b[0]) and _cover(q, a) > 0.3 and _cover(q, b) > 0.3)
+
+
+class CollisionRule(_SustainedRule):
+    """Two objects collide: their boxes touch, they stand on the same patch of ground (their bottom edges are at about the same
+    height in the picture: from one camera a vehicle passing behind another overlaps it too), in the second before they
+    were closing in fast while at least one of them was moving, and afterwards the one that struck stays where it hit.
+
+      - Two vehicles parked side by side, or driving along side by side, never close in and do not count.
+      - Two vehicles about to touch that the detector then sees as one box (it often does at the moment of impact) count as
+        touching.
+      - A person and a vehicle count only when the vehicle is the one moving: a person walking up to a parked vehicle is not
+        struck by it. Two people bumping is not this rule.
+      - A near miss, where the boxes touch only in the picture as one passes in front of the other, is told apart by what
+        follows: the striker drives on. So the alert comes about two seconds after contact.
+      - One crash is one alert: contacts where a crash is already being judged or was reported (the people who come to help,
+        the wreck settling) do not alert again until the repeat time.
+
+    `with_people`: people count as objects too (a person struck by a vehicle); otherwise vehicles only. The alert is on the
+    faster of the two, boxed round both. Objects are matched across frames by place and size, not by tracker id: the vehicle
+    tracker follows by overlap, which a vehicle at a few frames a second leaves behind."""
+    kind = 'collision'
+
+    def __init__(self, zones, rule, scale=1.0, with_people=True, near_miss=False):
+        super().__init__(zones, rule, scale)
+        self.subject = 'any' if with_people else 'vehicle'
+        self.with_people = with_people
+        # near_miss: alert on the contacts judged NOT to be crashes instead (they met in the picture at speed, and the striker
+        # drove on and nothing was knocked): the near-miss rule. Everything else is the same.
+        self.near_miss = near_miss
+        if near_miss:
+            self.kind = 'nearmiss'
+            # A close pass that ends in a crash a moment later is the crash's, not a near miss: the crash judgement runs
+            # alongside, and a pass is reported only once no crash was found where and when it happened.
+            self._crashes = CollisionRule(zones, rule, scale, with_people, near_miss=False)
+            self._crash_log = []        # (seconds, box round both) of crashes the crash judgement found
+        self._history = deque()             # (seconds, [(track id, kind, box)]) over the last second or so
+        self._near = {}                     # pair -> (seconds, box a, box b, contact details) for pairs about to touch
+        self._pending = []                  # contacts being judged: dicts with t0, striker box and kind, frames seen, kept
+        self._incidents = []                # (seconds, box round both) of contacts judged or being judged
+        self._last_frame = None             # when the previous frame came: the time between frames sets how far ahead to look
+
+    @staticmethod
+    def _options(box, kind, frame, reach, rivals=(), grow=1.6):
+        """The boxes in `frame` (seconds, items) of the same kind and about the same size within reach of `box`: [(distance, box)].
+        A box that one of `rivals` (the other objects there now) is nearer to is theirs, not this one's: a one-frame ghost box
+        must not take over where a vehicle that is still there was a moment ago, and look as if it moved fast."""
+        def dist(p, q):
+            return math.hypot((p[0] + p[2] - q[0] - q[2]) / 2, (p[1] + p[3] - q[1] - q[3]) / 2)
+        w = max(1.0, box[2] - box[0])
+        out = []
+        for _, k, q in frame[1]:
+            if k != kind or not 1.0 / grow <= (q[2] - q[0]) / w <= grow:
+                continue
+            d = dist(box, q)
+            if d > reach * w + 4:
+                continue
+            if any(r is not box and 0.6 <= (r[2] - r[0]) / max(1.0, q[2] - q[0]) <= 1.6 and dist(r, q) < d for r in rivals):
+                continue
+            out.append((d, q))
+        return out
+
+    @classmethod
+    def _match(cls, box, kind, frame, reach=2.0 * COLLIDE_WINDOW):
+        """The box in `frame` of the same kind and about the same size nearest to `box`, or None."""
+        return min(cls._options(box, kind, frame, reach), default=None, key=lambda o: o[0])
+
+    @staticmethod
+    def _growth(dt):
+        """How much bigger or smaller (as a factor) the same object may look dt seconds apart. A vehicle driving at the camera
+        grows about 1.9 times in a second (a van seen head on), so the limit widens with the time looked back: 1.6 up to half a
+        second, then 1.6 for every further half second, never past 2.5 (a different object of that size is not the same one)."""
+        return min(COLLIDE_GROWTH_MAX, COLLIDE_GROWTH ** max(1.0, dt / 0.5))
+
+    @classmethod
+    def _match_pair(cls, a, ka, b, kb, frame, reach, now=(), dt=None):
+        """Where `a` and `b` were in `frame`: two different boxes, the pairing that moved them least (at a low frame rate the
+        nearest box to a moving vehicle may be the one it is about to hit), or (None, None). `dt`: seconds since `frame`, which
+        sets how much the size of an object may have changed."""
+        best = (None, None)
+        rivals_a = [q for k, q in now if k == ka and q is not a]
+        rivals_b = [q for k, q in now if k == kb and q is not b]
+        grow = COLLIDE_GROWTH if dt is None else cls._growth(dt)
+        for oa in cls._options(a, ka, frame, reach, rivals_a, grow):
+            for ob in cls._options(b, kb, frame, reach, rivals_b, grow):
+                if oa[1] != ob[1] and (best[0] is None or oa[0] + ob[0] < best[0][0] + best[1][0]):
+                    best = (oa, ob)
+        return best
+
+    def _impact(self, sbox, sk, obox, ok_, seconds, step, now=()):
+        """How fast the striker was moving just before now, in its own widths a second: over the last frame or so (about
+        half a second at most). Falls back to a big number when there is no recent frame to tell."""
+        late = next((h for h in reversed(self._history) if min(0.3, 0.9 * step) <= seconds - h[0] <= max(0.7, 1.5 * step)), None)
+        if late is None:
+            return float('inf')
+        dt = seconds - late[0]
+        ms, _ = self._match_pair(sbox, sk, obox, ok_, late, max(2.0 * COLLIDE_WINDOW, 2.0 * dt), now, dt)
+        return float('inf') if ms is None else ms[0] / max(1.0, sbox[2] - sbox[0]) / dt
+
+    @staticmethod
+    def _knocked(box, kind, items, age):
+        """Whether a struck object that stood still was knocked: no longer where it was, and a box of its kind and size has
+        been shoved at least COLLIDE_KNOCKED widths away; or, for a person, the box near its place dropped to COLLIDE_FELL of
+        its height (knocked down)."""
+        w, h = max(1.0, box[2] - box[0]), max(1.0, box[3] - box[1])
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        same = [q for _, k, q, _ in items if k == kind]
+        if kind == 'person' and any(abs((q[0] + q[2]) / 2 - cx) <= w * 1.5 and q[3] - q[1] <= COLLIDE_FELL * h and q[3] >= box[3] - 0.3 * h
+                                    for q in same):
+            return True
+        if kind == 'person' or any(_cover(q, box) >= COLLIDE_STAYED for q in same):
+            return False                                                # a person walking off is not knocked; still there
+        return any(0.6 <= (q[2] - q[0]) / w <= 1.6 and COLLIDE_KNOCKED * w <= math.hypot((q[0] + q[2]) / 2 - cx, (q[1] + q[3]) / 2 - cy)
+                   <= w * (1.0 + 2.0 * age) for q in same)
+
+    def _known(self, seconds, union, pair=None):
+        """A contact here, or between the same two, is part of an incident already being judged or reported."""
+        repeat = max(self.rule.repeat_seconds, 3 * COLLIDE_SETTLE)
+        return any(seconds - t <= repeat and ((_cover(u, union) > 0.3 or _cover(union, u) > 0.3) or (pair is not None and pr == pair))
+                   for t, u, pr in self._incidents)
+
+    def update(self, seconds, tracks):
+        info, events = {}, []
+        if self.near_miss:
+            _, crashes = self._crashes.update(seconds, tracks)
+            self._crash_log = [(t, u) for t, u in self._crash_log if seconds - t <= 30.0] + \
+                [(e['contact_seconds'], e['box_px']) for e in crashes]
+        kinds = ('person', 'vehicle') if self.with_people else ('vehicle',)
+        items = [(int(t[0]), kind_of(int(t[0])), tuple(float(v) for v in t[1:5]), float(t[5])) for t in tracks if kind_of(int(t[0])) in kinds]
+        step = min(2.0, seconds - self._last_frame) if self._last_frame is not None and seconds > self._last_frame else 0.125
+        self._last_frame = seconds
+        then = next((h for h in self._history if COLLIDE_WINDOW * 0.5 <= seconds - h[0] <= max(COLLIDE_WINDOW + 0.4, 1.5 * step)), None)
+        self._history.append((seconds, [(tid, k, box) for tid, k, box, _ in items]))
+        while self._history and seconds - self._history[0][0] > max(COLLIDE_WINDOW + 0.6, 1.5 * step + 0.2):
+            self._history.popleft()
+        for tid, _, _, _ in items:
+            info[tid] = _info()
+        contacts = []
+        current = [(k, box) for _, k, box, _ in items]          # what is there now: an earlier box nearer one of these is theirs
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                (ta, ka, a, ca), (tb, kb, b, cb) = items[i], items[j]
+                if ka == 'person' and kb == 'person':
+                    continue                                            # two people bumping is not what this rule is for
+                narrow = max(1.0, min(a[2] - a[0], b[2] - b[0]))
+                if narrow < COLLIDE_MIN_PX * self.scale:
+                    continue                                            # too far off to judge
+                gap = _gap(a, b)
+                if gap > max(COLLIDE_NEAR, 4.0 * step) * narrow:                # a loose first cut; the real one is below
+                    continue
+                ground = NEAR_MISS_GROUND * min(a[3] - a[1], b[3] - b[1]) if self.near_miss else COLLIDE_SAME_GROUND * max(a[3] - a[1], b[3] - b[1])
+                if abs(a[3] - b[3]) > ground:
+                    continue                                            # one is behind the other, not beside it
+                foot = ((min(a[0], b[0]) + max(a[2], b[2])) / 2, max(a[3], b[3]))
+                zone = _in_zones(self.zones, foot) or _in_zones(self.zones, _foot(*a)) or _in_zones(self.zones, _foot(*b))
+                if zone is None or then is None:
+                    continue
+                dt = seconds - then[0]
+                ma, mb = self._match_pair(a, ka, b, kb, then, max(2.0 * COLLIDE_WINDOW, 2.0 * dt), current, dt)
+                if ma is None or mb is None:
+                    continue
+                closing = (_gap(ma[1], mb[1]) - gap) / narrow / dt
+                speed_a = ma[0] / max(1.0, a[2] - a[0]) / dt
+                speed_b = mb[0] / max(1.0, b[2] - b[0]) / dt
+                if closing < COLLIDE_CLOSING or max(speed_a, speed_b) < COLLIDE_MOVING:
+                    continue
+                if 'person' in (ka, kb) and (speed_b if ka == 'person' else speed_a) < COLLIDE_MOVING:
+                    continue                                            # a person walking into a vehicle that stands still
+                if self.near_miss and ka == kb == 'vehicle' and min(speed_a, speed_b) < COLLIDE_MOVING:
+                    continue                                            # passing something parked or static: not a near miss
+                a_struck = speed_a >= speed_b if ka == kb else ka == 'vehicle'     # between a person and a vehicle: the vehicle
+                (sid, sk, sbox), (oid, ok_, obox) = ((ta, ka, a), (tb, kb, b)) if a_struck else ((tb, kb, b), (ta, ka, a))
+                if self._impact(sbox, sk, obox, ok_, seconds, step, current) < COLLIDE_IMPACT:
+                    continue                                            # creeping up to it, as to load or park: not a crash
+                hit = dict(zone=zone, conf=min(ca, cb), gap=round(gap, 1), striker=(sid, sk, sbox), other=oid,
+                           other_kind=ok_, other_box=obox, other_still=(speed_b if a_struck else speed_a) < COLLIDE_MOVING,
+                           union=(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])), a=a, b=b)
+                if gap <= COLLIDE_TOUCH * narrow or (self.near_miss and gap <= COLLIDE_NEAR * narrow):
+                    contacts.append(hit)
+                elif ka == kb == 'vehicle' and gap <= max(COLLIDE_NEAR, closing * 3 * step) * narrow:   # touching within 3 frames
+                    self._near[(min(ta, tb), max(ta, tb))] = (seconds, hit)
+        # two vehicles about to touch that the detector now sees as one box
+        for key, (t, hit) in list(self._near.items()):
+            if seconds - t > max(0.6, 3.2 * step):                      # a frame the detector misses one of them is allowed
+                del self._near[key]
+            elif t < seconds and any(k == 'vehicle' and _merged(q, hit['a'], hit['b']) for _, k, q, _ in items):
+                contacts.append(dict(hit, gap=0.0))
+                del self._near[key]
+        for hit in contacts:
+            pair = frozenset((hit['striker'][0], hit['other']))
+            if not self._known(seconds, hit['union'], pair):
+                self._incidents.append((seconds, hit['union'], pair))
+                self._pending.append(dict(hit, t0=seconds, seen=0, stayed=0, knocked=0))
+        # judge each contact: did the striker stay where it hit?
+        for p in list(self._pending):
+            age = seconds - p['t0']
+            if COLLIDE_SETTLE <= age <= 2 * COLLIDE_SETTLE:
+                _, kind, where = p['striker']
+                p['seen'] += 1
+                there = [c for _, k, q, c in items if k == kind and _cover(q, where) >= COLLIDE_STAYED]
+                p['stayed'] += bool(there)
+                p['conf'] = max([p['conf']] + there)        # what stayed is as sure as its best detection, not its weakest
+                p['knocked'] += p['other_still'] and self._knocked(p['other_box'], p['other_kind'], items, age)
+            wait = 4 * COLLIDE_SETTLE if self.near_miss else 2 * COLLIDE_SETTLE     # a near miss waits for any crash to be judged
+            if age < wait:
+                info.update({tid: _info(flagged=False, zone=p['zone'].id) for tid in (p['striker'][0], p['other']) if tid in info})
+                continue
+            self._pending.remove(p)
+            if self.near_miss:
+                u = p['union']
+                if any(p['t0'] - COLLIDE_SETTLE <= t <= p['t0'] + 2 * COLLIDE_SETTLE and (_cover(c, u) > 0.2 or _cover(u, c) > 0.2)
+                       for t, c in self._crash_log):
+                    continue                                            # it ended in a crash: the crash rule's alert
+            else:
+                crash = p['seen'] > 0 and (p['stayed'] * 2 >= p['seen'] or p['knocked'] >= 2)
+                if not crash:
+                    continue                                            # it drove on and nothing was knocked: a near miss
+            st = _Watch(since=p['t0'], last_seen=seconds, frames=max(0, p['stayed'] - 1))   # the frames it was seen to stay count
+            if self._hold(st, seconds, True, p['conf']):
+                st.since = p['t0']
+                events.append(self._event(p['striker'][0], seconds, p['zone'], st, other=p['other'] % VEHICLE_ID_OFFSET, gap=p['gap'],
+                                          box_px=p['union'], contact_seconds=round(p['t0'], 2)))
+                for tid in (p['striker'][0], p['other']):
+                    if tid in info:
+                        info[tid] = _info(flagged=True, zone=p['zone'].id)
+        repeat = max(self.rule.repeat_seconds, 3 * COLLIDE_SETTLE)
+        self._incidents = [i for i in self._incidents if seconds - i[0] <= repeat]
+        return info, events
+
+
 # what each engine needs the detectors to find
 NEEDS = {
     'near': {'person', 'vehicle'},
@@ -563,4 +877,5 @@ NEEDS = {
     'abandoned': {'person', 'object'},
     'phone': {'person', 'phone', 'pose'},   # pose: hand-at-ear and texting postures, and where the hands are for lights at night
     'down': {'person', 'pose'},          # 'pose' is not a detection class: it asks for the pose model on the people found
+    'spill': {'person', 'vehicle'},      # not what it looks for: where people and vehicles stand is left out of the spill check
 }

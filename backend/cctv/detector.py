@@ -3,6 +3,7 @@
 The settings are the ones the port-safety project settled on for small, distant pedestrians (docs/FINAL_APPROACH.md in
 barge-intrusion): person class only, a very low confidence floor so nobody is lost, and the rule decides what is
 confident enough to alert on."""
+import itertools
 import struct
 import subprocess
 import threading
@@ -21,6 +22,39 @@ def _lock_for(device):
     return _MPS_LOCK if str(device).startswith('mps') else threading.Lock()
 
 
+def load_model(weights, device, task='detect', imgsz=960):
+    """(model, 'openvino' or 'pytorch'): the YOLO model for `weights`. On the CPU, the OpenVINO version of it when the openvino package is installed: about
+    1.5 to 3 times faster than PyTorch on a CPU, with the same detections. It is made once from the weights (a few seconds)
+    and kept under DATA/models; any problem, or CCTV_OPENVINO=off, falls back to the PyTorch model."""
+    import os
+    import shutil
+    from pathlib import Path
+    from ultralytics import YOLO
+    weights = Path(weights)
+    if device != 'cpu' or os.environ.get('CCTV_OPENVINO', '').strip().lower() in ('0', 'off', 'false', 'no'):
+        return YOLO(str(weights), task=task), 'pytorch'
+    try:
+        import openvino  # noqa: F401
+    except ImportError:
+        return YOLO(str(weights), task=task), 'pytorch'
+    try:
+        home = config.DATA / 'models'
+        stem = f'{weights.stem}-{int(weights.stat().st_mtime)}'
+        built = home / f'{stem}_openvino_model'
+        if not (built / 'metadata.yaml').exists():
+            home.mkdir(parents=True, exist_ok=True)
+            work = home / f'{stem}.pt'
+            shutil.copyfile(weights, work)          # the export is written next to the weights it is made from
+            YOLO(str(work), task=task).export(format='openvino', imgsz=imgsz, dynamic=True, half=False, verbose=False)
+            work.unlink(missing_ok=True)
+        model = YOLO(str(built), task=task)
+        print(f'{weights.name}: running with OpenVINO on the CPU', flush=True)
+        return model, 'openvino'
+    except Exception as error:                                                                          # noqa: BLE001
+        print(f'{weights.name}: OpenVINO not used ({type(error).__name__}: {error}); running with PyTorch', flush=True)
+        return YOLO(str(weights), task=task), 'pytorch'
+
+
 class Detector:
     """One model shared by every camera; calls are serialised because the GPU is shared too."""
 
@@ -30,7 +64,7 @@ class Detector:
             raise FileNotFoundError(f'{config.YOLO_WEIGHTS} is missing; set CCTV_YOLO_WEIGHTS or see README.md')
         self.device = pick_device()
         self.half = half_precision(self.device)
-        self.model = YOLO(str(config.YOLO_WEIGHTS))
+        self.model, self.runtime = load_model(config.YOLO_WEIGHTS, self.device, imgsz=config.detect_size_limit())
         self.lock = _lock_for(self.device)
         self.detect(np.zeros((360, 640, 3), dtype=np.uint8), 640)        # warm up the GPU kernels
 
@@ -67,7 +101,7 @@ class FireDetector:
             raise FileNotFoundError(f'{config.FIRE_WEIGHTS} is missing; set CCTV_FIRE_WEIGHTS or see README.md')
         self.device = pick_device()
         self.half = half_precision(self.device)
-        self.model = YOLO(str(config.FIRE_WEIGHTS))
+        self.model, self.runtime = load_model(config.FIRE_WEIGHTS, self.device, imgsz=self.SIZE)
         self.lock = _lock_for(self.device)
         self.detect(np.zeros((540, 960, 3), dtype=np.uint8))          # warm up the GPU kernels
 
@@ -107,8 +141,8 @@ class PoseDetector:
         return [(tuple(float(v) for v in b), k.astype(float)) for b, k in zip(boxes, kps)]
 
 
-class TrackerClient:
-    """Talks to tracker_worker.py, which runs in the BoxMOT environment. One instance per running camera."""
+class _TrackerProcess:
+    """One tracker_worker.py process. It serves up to TRACKER_CAMERAS cameras, one request at a time."""
 
     def __init__(self):
         for path in (config.TRACKER_PYTHON, config.REID_WEIGHTS):
@@ -116,33 +150,89 @@ class TrackerClient:
                 raise FileNotFoundError(f'{path} is missing; set CCTV_TRACKER_PYTHON / CCTV_REID_WEIGHTS or see README.md')
         self.process = subprocess.Popen([str(config.TRACKER_PYTHON), str(config.TRACKER_WORKER), str(config.REID_WEIGHTS)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.lock = threading.Lock()       # a request and its answer go together: cameras on this process take turns
+        self.users = 0
+        self.dead = False
+
+    def ask(self, payload, answer):
+        """Send `payload` (bytes or a list of buffers) and return what `answer(read)` reads back."""
+        with self.lock:
+            if self.dead:
+                raise RuntimeError('tracker worker exited; check the back-end console')
+            try:
+                for part in (payload if isinstance(payload, list) else [payload]):
+                    self.process.stdin.write(part)
+                self.process.stdin.flush()
+                return answer(self._read)
+            except (BrokenPipeError, OSError, RuntimeError) as error:
+                self.dead = True            # the cameras on it reconnect, and get a new process
+                raise RuntimeError('tracker worker exited; check the back-end console') from error
+
+    def _read(self, count):
+        data = self.process.stdout.read(count)
+        if len(data) != count:
+            raise RuntimeError('tracker worker exited')
+        return data
+
+    def stop(self):
+        with self.lock:
+            try:
+                self.process.stdin.write(b'Q')
+                self.process.stdin.flush()
+                self.process.wait(timeout=3)
+            except Exception:
+                self.process.kill()
+            self.dead = True
+
+
+_POOL, _POOL_LOCK, _KEYS = [], threading.Lock(), itertools.count(1)
+
+
+class TrackerClient:
+    """The tracker of one camera. Cameras share tracker_worker.py processes (CCTV_TRACKER_CAMERAS each, 8 by default)
+    instead of starting one each: a worker holds PyTorch and the re-identification model once, about 0.3 to 0.5 GB, so a
+    process per camera cost that much memory again for every camera. Each camera keeps its own tracks and ids."""
+
+    def __init__(self):
+        with _POOL_LOCK:
+            _POOL[:] = [p for p in _POOL if not p.dead]
+            proc = next((p for p in _POOL if p.users < config.TRACKER_CAMERAS), None)
+            if proc is None:
+                proc = _TrackerProcess()
+                _POOL.append(proc)
+            proc.users += 1
+        self.proc, self.key, self.closed = proc, next(_KEYS), False
 
     def reset(self, fps):
-        self.process.stdin.write(b'R' + struct.pack('<f', fps))
-        self.process.stdin.flush()
-        if self._read(1) != b'K':
+        if self.proc.ask(b'R' + struct.pack('<if', self.key, fps), lambda read: read(1)) != b'K':
             raise RuntimeError('tracker worker did not acknowledge reset')
 
     def update(self, frame, dets):
         """Tracks as an (m, 8) array: x1 y1 x2 y2 track_id confidence class detection_index."""
         height, width = frame.shape[:2]
         dets = np.ascontiguousarray(dets, dtype='<f4').reshape(-1, 6)
-        self.process.stdin.write(b'U' + struct.pack('<iii', height, width, len(dets)) + dets.tobytes())
-        self.process.stdin.write(np.ascontiguousarray(frame).data)
-        self.process.stdin.flush()
-        count = struct.unpack('<i', self._read(4))[0]
-        return np.frombuffer(self._read(count * 32), dtype='<f4').reshape(count, 8)
 
-    def _read(self, count):
-        data = self.process.stdout.read(count)
-        if len(data) != count:
-            raise RuntimeError('tracker worker exited; check the back-end console')
-        return data
+        def answer(read):
+            count = struct.unpack('<i', read(4))[0]
+            return np.frombuffer(read(count * 32), dtype='<f4').reshape(count, 8)
+        return self.proc.ask([b'U' + struct.pack('<iiii', self.key, height, width, len(dets)) + dets.tobytes(),
+                              np.ascontiguousarray(frame).data], answer)
+
+    @property
+    def process(self):
+        return self.proc.process
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
         try:
-            self.process.stdin.write(b'Q')
-            self.process.stdin.flush()
-            self.process.wait(timeout=3)
-        except Exception:
-            self.process.kill()
+            self.proc.ask(b'D' + struct.pack('<i', self.key), lambda read: read(1))
+        except RuntimeError:
+            pass
+        with _POOL_LOCK:
+            self.proc.users -= 1
+            if self.proc.users <= 0:          # the last camera on it has gone: free its memory
+                if self.proc in _POOL:
+                    _POOL.remove(self.proc)
+                self.proc.stop()

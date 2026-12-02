@@ -33,6 +33,9 @@ The console's rule fields map like this (see settings_for):
                 which is a fixed number of pixels and means a different distance on every camera
   nearMovingOnly near: false also alerts for a person beside a parked vehicle (default true: only a moving vehicle counts)
   minPeople     gathering: alert when a group of at least this many people is packed together
+  collisionPeople collision, nearmiss: false counts only vehicles with each other (default true: people count too)
+  spillArea     spill: the smallest spill, in per cent of the drawn area (default 1)
+  spillDarker   spill: how much darker than the clean ground a spill is, in per cent (default 20)
   gatherReach   gathering: how close people stand to belong to one group, in body heights (default 0.5: shoulder to shoulder;
                 about 1 for a large, looser crowd)
 """
@@ -51,7 +54,7 @@ VEHICLE_FLOOR = 0.25                       # the detector's floor for vehicles; 
 OUTSIDE_ID = '__outside__'
 WHOLE_VIEW = dict(id='__view__', name='the camera view', kind='polygon', points=[[0, 0], [100, 0], [100, 100], [0, 100]])
 CONDITIONS = ('enters', 'dwells', 'outside', 'crosses', 'crowd', 'gathering', 'stopped',
-              'near', 'fewer', 'absent', 'wrongway', 'tailgate', 'speeding', 'running', 'abandoned', 'phone', 'down')
+              'near', 'fewer', 'absent', 'wrongway', 'tailgate', 'speeding', 'running', 'abandoned', 'phone', 'down', 'collision', 'nearmiss', 'spill')
 SUBJECTS = ('person', 'vehicle', 'any')
 LINE_DEAD_PX = 12.0                        # feet this close to a line are "on" it: the side is not decided yet (at 1280 px wide)
 STOPPED_WOBBLE_PX = 12.0                   # a stopped vehicle's box moves this much from noise alone (at 1280 px wide)
@@ -114,6 +117,22 @@ def settings_for(data):
         fields['repeat_seconds'] = _num(data, 'repeatSec', 10.0)
         if _num(data, 'nearPx', 80) <= 0 or _num(data, 'nearHeights', 1.0) <= 0:
             raise ValueError('A distance must be more than 0')
+    elif kind in ('collision', 'nearmiss'):
+        fields['dwell_seconds'] = _num(data, 'durationSec', 0.0)           # a collision is a moment: no waiting
+        # a near miss has no crash to confirm it, so it asks more of the detector (a ghost box scores about 0.3; a forklift
+        # partly hidden behind another about 0.5)
+        fields['min_confidence'] = _num(data, 'minConfidence', 0.4 if kind == 'nearmiss' else 0.3)
+        fields['min_frames'] = _num(data, 'minFrames', 1)
+        fields['repeat_seconds'] = _num(data, 'repeatSec', 30.0)
+    elif kind == 'spill':
+        fields['dwell_seconds'] = _num(data, 'durationSec', 10.0)          # a patch that stays, not a passing shadow
+        fields['min_confidence'] = _num(data, 'minConfidence', 0.0)
+        fields['min_frames'] = _num(data, 'minFrames', 3)
+        fields['repeat_seconds'] = _num(data, 'repeatSec', 300.0)
+        if not 0.1 <= float(_num(data, 'spillArea', 1.0)) <= 100:
+            raise ValueError('The smallest spill must be between 0.1% and 100% of the area')
+        if not 5 <= float(_num(data, 'spillDarker', 20.0)) <= 90:
+            raise ValueError('How much darker a spill is must be between 5% and 90%')
     elif kind in ('fewer', 'absent'):
         fields['dwell_seconds'] = _num(data, 'durationSec', 10.0)
         fields['min_confidence'] = _num(data, 'minConfidence', 0.3)
@@ -162,6 +181,10 @@ def subject_of(data):
         return 'vehicle'
     if kind in ('near', 'abandoned', 'phone'):
         return 'any'                     # they look at people and something else together
+    if kind in ('collision', 'nearmiss'):
+        return 'any' if data.get('collisionPeople') is not False else 'vehicle'     # people struck by vehicles too, or vehicles only
+    if kind == 'spill':
+        return 'any'      # vehicles only, or people struck by them too
     if kind in ('running', 'fewer', 'absent', 'tailgate', 'down'):
         return 'person'
     subject = data.get('subject') or 'person'
@@ -589,10 +612,14 @@ class VehicleTracker:
     completely, which is all "stopped" needs; there is no re-identification and no motion model.
 
     A track is reported once it has been matched `min_hits` times (a one-frame ghost never gets an id) and is kept for
-    `max_age` seconds after it is last seen, so a vehicle the detector misses for a moment keeps its id."""
+    `max_age` seconds after it is last seen, so a vehicle the detector misses for a moment keeps its id.
 
-    def __init__(self, min_iou=0.3, min_hits=2, max_age=2.0):
-        self.min_iou, self.min_hits, self.max_age = min_iou, min_hits, max_age
+    At a low frame rate (a camera held to one frame a second on a CPU) a moving vehicle has left its old box by the next
+    frame, so boxes that do not overlap are matched in a second pass by place and size: the nearest box of about the same
+    size within `reach` of its own widths per second since it was last seen."""
+
+    def __init__(self, min_iou=0.3, min_hits=2, max_age=2.0, reach=1.5):
+        self.min_iou, self.min_hits, self.max_age, self.reach = min_iou, min_hits, max_age, reach
         self.tracks, self.next_id = [], 1
 
     def update(self, seconds, detections):
@@ -603,6 +630,27 @@ class VehicleTracker:
         for score, ti, di in pairs:
             if score < self.min_iou:
                 break
+            if ti in used_t or di in used_d:
+                continue
+            used_t.add(ti)
+            used_d.add(di)
+            t = self.tracks[ti]
+            t.box, t.confidence, t.last_seen, t.hits = dets[di][0], dets[di][1], seconds, t.hits + 1
+            seen.append(t)
+        # Second pass, by place and size, for what moved too far to overlap (a low frame rate, a fast vehicle).
+        near = []
+        for ti, t in enumerate(self.tracks):
+            if ti in used_t:
+                continue
+            tw = max(1.0, t.box[2] - t.box[0])
+            limit = tw * self.reach * max(0.25, seconds - t.last_seen)
+            for di, (box, _) in enumerate(dets):
+                if di in used_d or not 0.6 <= (box[2] - box[0]) / tw <= 1.6 or not 0.6 <= (box[3] - box[1]) / max(1.0, t.box[3] - t.box[1]) <= 1.6:
+                    continue
+                d = math.hypot((box[0] + box[2] - t.box[0] - t.box[2]) / 2, (box[1] + box[3] - t.box[1] - t.box[3]) / 2)
+                if d <= limit:
+                    near.append((d, ti, di))
+        for _, ti, di in sorted(near):
             if ti in used_t or di in used_d:
                 continue
             used_t.add(ti)
@@ -647,6 +695,13 @@ def build_engine(rule, camera_zones, width, height):
     if kind == 'down':
         from cctv.fallrule import CollapseRule
         return CollapseRule(polygons, settings, scale=scale)
+    if kind in ('collision', 'nearmiss'):
+        from cctv import moverules
+        return moverules.CollisionRule(polygons, settings, scale=scale, with_people=subject != 'vehicle', near_miss=kind == 'nearmiss')
+    if kind == 'spill':
+        from cctv.spill import SpillRule
+        return SpillRule(polygons, settings, scale=scale, min_area=float(_num(rule, 'spillArea', 1.0)) / 100,
+                         darker=float(_num(rule, 'spillDarker', 20.0)) / 100)
     if kind in ('near', 'fewer', 'absent', 'speeding', 'running', 'abandoned', 'phone'):
         from cctv import moverules
         if kind == 'near':

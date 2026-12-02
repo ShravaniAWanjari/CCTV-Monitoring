@@ -82,6 +82,12 @@ class Registry:
         loaded = self._detector or self._fire_detector
         return loaded.device if loaded else None
 
+    @property
+    def runtime(self):
+        """'openvino' or 'pytorch' for the loaded detector, or None."""
+        loaded = self._detector or self._fire_detector
+        return getattr(loaded, 'runtime', None) if loaded else None
+
     # ── events ───────────────────────────────────────────────────────────────────────────────────────────────────
     def emit(self, event):
         with self.events_lock:
@@ -210,6 +216,28 @@ class Registry:
                 current[1].stop()
             self.runners[cam_id] = (signature, CameraRunner(camera, rules, self.get_detector, self.emit, get_fire_detector=self.get_fire_detector, get_pose_detector=self.get_pose_detector))
 
+    def reanalyse(self, cam_ids=None):
+        """DEMO: run the pass of these cameras' sample videos again now (all of them when None); each fires its alerts as it
+        sees them, and its next pass is an hour (config.analyse_every()) after this one. Returns the ids."""
+        with self.lock:
+            ids = [c for c in (cam_ids if cam_ids is not None else list(self.cameras))
+                   if c in self.cameras and not self.cameras[c]['source'].live]
+            for cam_id in ids:
+                self._rerun(cam_id)
+        return ids
+
+    def _rerun(self, cam_id):
+        """Forget that this camera's video was analysed and restart it, so its pass runs now."""
+        from cctv.camera_runner import clear_analysed
+        with self.lock:
+            if cam_id not in self.cameras:
+                return
+            clear_analysed([cam_id])
+            current = self.runners.pop(cam_id, None)
+            if current:
+                current[1].stop()
+            self.reconcile([cam_id])
+
     def runner(self, cam_id):
         with self.lock:
             entry = self.runners.get(cam_id)
@@ -220,6 +248,8 @@ class Registry:
             out = {}
             for cam_id, (_, runner) in self.runners.items():
                 out[cam_id] = dict(state=runner.state, error=runner.error, rules=len(runner.rules), **runner.stats)
+                report = getattr(runner, 'rule_report', None)
+                out[cam_id]['ruleStatus'] = report() if report else []
             return out
 
     # ── persistence ──────────────────────────────────────────────────────────────────────────────────────────────
