@@ -10,7 +10,7 @@ import threading
 
 import numpy as np
 
-from cctv import config
+from cctv import accel, config
 from cctv.device import half_precision, pick_device
 
 # Apple's GPU (mps) crashes when two models encode work on it at once from different threads ("A command encoder is already
@@ -20,6 +20,35 @@ _MPS_LOCK = threading.Lock()
 
 def _lock_for(device):
     return _MPS_LOCK if str(device).startswith('mps') else threading.Lock()
+
+
+class _Batched:
+    """Routes a detector's calls through the cross-camera batcher (batching.py) when that is on, and straight to the model when it
+    is not. A subclass defines `_run(key, frames)`: one result per frame, the key being everything that must match for frames
+    to share a pass (the shape of the frame and the settings of the call), so a batched frame gets the very result it would have
+    got alone."""
+    _batcher = None
+
+    def _start_batching(self, name):
+        if config.batching_on(self.device):
+            self.use_batching(True, name)
+
+    def use_batching(self, on, name='detector'):
+        """Turn batching on or off at run time (the speed script compares the two)."""
+        if on and self._batcher is None:
+            from cctv.batching import MicroBatcher
+            self._batcher = MicroBatcher(self._run, config.batch_max(), config.batch_wait_ms(), name=f'batch-{name}')
+        elif not on:
+            self._batcher = None            # its thread idles on an empty queue; a later use_batching(True) starts a fresh one
+
+    def _go(self, key, frame):
+        if self._batcher is None:
+            return self._run(key, [frame])[0]
+        return self._batcher.submit(key, frame)
+
+    @property
+    def batching(self):
+        return self._batcher is not None
 
 
 def load_model(weights, device, task='detect', imgsz=960):
@@ -55,8 +84,9 @@ def load_model(weights, device, task='detect', imgsz=960):
         return YOLO(str(weights), task=task), 'pytorch'
 
 
-class Detector:
-    """One model shared by every camera; calls are serialised because the GPU is shared too."""
+class Detector(_Batched):
+    """One model shared by every camera; calls are serialised because the GPU is shared too, and on a GPU the frames that
+    several cameras ask for at the same moment go through in one pass (batching.py)."""
 
     def __init__(self):
         from ultralytics import YOLO
@@ -65,7 +95,11 @@ class Detector:
         self.device = pick_device()
         self.half = half_precision(self.device)
         self.model, self.runtime = load_model(config.YOLO_WEIGHTS, self.device, imgsz=config.detect_size_limit())
+        engine = accel.tensorrt_model(config.YOLO_WEIGHTS, 'detect', config.detect_size_limit(), config.batch_max())
+        if engine is not None:
+            self.model, self.runtime = engine, 'tensorrt'
         self.lock = _lock_for(self.device)
+        self._start_batching('detector')
         self.detect(np.zeros((360, 640, 3), dtype=np.uint8), 640)        # warm up the GPU kernels
 
     def detect(self, frame, size, classes=(0,), conf=0.05):
@@ -75,19 +109,27 @@ class Detector:
         time of a pass (120 ms at 0.05 in a crowd, 40 ms at 0.3), so a caller that throws away everything below 0.3 anyway
         (crowd counting, vehicles) says so. Boxes at or above `conf` come out the same whatever it is: a weak box never
         removes a stronger one."""
+        return self._go((frame.shape, int(size), tuple(classes), float(conf)), frame)
+
+    def _run(self, key, frames):
+        _, size, classes, conf = key
         with self.lock:          # reading results off the GPU is GPU work too: it stays inside the lock (mps crashes otherwise)
-            result = self.model.predict(frame, conf=conf, iou=0.45, imgsz=size, device=self.device, half=self.half,
-                                        classes=list(classes), verbose=False)[0]
-            boxes = result.boxes
-            if len(boxes) == 0:
-                return np.zeros((0, 6), dtype=np.float32)
-            xyxy = boxes.xyxy.cpu().numpy()
-            conf = boxes.conf.cpu().numpy()[:, None]
-            cls = boxes.cls.cpu().numpy()[:, None]
-        return np.concatenate([xyxy, conf, cls], axis=1).astype(np.float32)
+            results = self.model.predict(frames, conf=conf, iou=0.45, imgsz=size, device=self.device, half=self.half,
+                                         classes=list(classes), verbose=False)
+            out = []
+            for result in results:
+                boxes = result.boxes
+                if len(boxes) == 0:
+                    out.append(np.zeros((0, 6), dtype=np.float32))
+                    continue
+                xyxy = boxes.xyxy.cpu().numpy()
+                cf = boxes.conf.cpu().numpy()[:, None]
+                cls = boxes.cls.cpu().numpy()[:, None]
+                out.append(np.concatenate([xyxy, cf, cls], axis=1).astype(np.float32))
+        return out
 
 
-class FireDetector:
+class FireDetector(_Batched):
     """D-Fire YOLOv8n: finds fire and smoke in a frame. No tracking is needed: the fire rule asks whether a class keeps
     showing up (fire.py), not which flame is which. The detector keeps everything above a low floor; the rule's
     "sure" setting decides what counts, and the preview shows what did not as a thin grey box."""
@@ -102,21 +144,31 @@ class FireDetector:
         self.device = pick_device()
         self.half = half_precision(self.device)
         self.model, self.runtime = load_model(config.FIRE_WEIGHTS, self.device, imgsz=self.SIZE)
+        engine = accel.tensorrt_model(config.FIRE_WEIGHTS, 'detect', self.SIZE, config.batch_max())
+        if engine is not None:
+            self.model, self.runtime = engine, 'tensorrt'
         self.lock = _lock_for(self.device)
+        self._start_batching('fire')
         self.detect(np.zeros((540, 960, 3), dtype=np.uint8))          # warm up the GPU kernels
 
     def detect(self, frame):
         """[(class name, confidence, (x1, y1, x2, y2))] with plain floats, so the results can go straight into JSON."""
+        return self._go((frame.shape,), frame)
+
+    def _run(self, key, frames):
+        out = []
         with self.lock:          # results are read off the GPU inside the lock too
-            result = self.model.predict(frame, conf=self.FLOOR, imgsz=self.SIZE, device=self.device, half=self.half, verbose=False)[0]
-            boxes = result.boxes
-            if len(boxes) == 0:
-                return []
-            rows = list(zip(boxes.xyxy.cpu().numpy().tolist(), boxes.conf.cpu().numpy().tolist(), boxes.cls.cpu().numpy().astype(int).tolist()))
-        return [(self.NAMES[cls], float(conf), tuple(float(v) for v in box)) for box, conf, cls in rows if cls in self.NAMES]
+            for result in self.model.predict(frames, conf=self.FLOOR, imgsz=self.SIZE, device=self.device, half=self.half, verbose=False):
+                boxes = result.boxes
+                if len(boxes) == 0:
+                    out.append([])
+                    continue
+                rows = list(zip(boxes.xyxy.cpu().numpy().tolist(), boxes.conf.cpu().numpy().tolist(), boxes.cls.cpu().numpy().astype(int).tolist()))
+                out.append([(self.NAMES[cls], float(conf), tuple(float(v) for v in box)) for box, conf, cls in rows if cls in self.NAMES])
+        return out
 
 
-class PoseDetector:
+class PoseDetector(_Batched):
     """YOLO11s-pose: the 17 body keypoints of every person in a frame, for the person-down rule. It runs only for cameras that
     have such a rule, on the people the tracker already found (the runner matches each pose to a track by box overlap)."""
 
@@ -126,19 +178,26 @@ class PoseDetector:
             raise FileNotFoundError(f'{config.POSE_WEIGHTS} is missing; set CCTV_POSE_WEIGHTS or see README.md')
         self.device = pick_device(allow_mps=False)       # Ultralytics: pose models misread keypoints on Apple's GPU backend
         self.half = half_precision(self.device)
-        self.model = YOLO(str(config.POSE_WEIGHTS))
+        self.model = accel.tensorrt_model(config.POSE_WEIGHTS, 'pose', 640, config.batch_max()) or YOLO(str(config.POSE_WEIGHTS))
         self.lock = _lock_for(self.device)
+        self._start_batching('pose')
         self.detect(np.zeros((360, 640, 3), dtype=np.uint8), 640)
 
     def detect(self, frame, size):
         """[(box (x1, y1, x2, y2), keypoints 17x3 as x, y, confidence)] for the people in `frame`."""
+        return self._go((frame.shape, int(size)), frame)
+
+    def _run(self, key, frames):
+        out = []
         with self.lock:
-            result = self.model.predict(frame, conf=0.25, imgsz=size, device=self.device, half=self.half, verbose=False)[0]
-            if result.keypoints is None or len(result.boxes) == 0:
-                return []
-            boxes = result.boxes.xyxy.cpu().numpy()
-            kps = np.concatenate([result.keypoints.xy.cpu().numpy(), result.keypoints.conf.cpu().numpy()[..., None]], axis=2)
-        return [(tuple(float(v) for v in b), k.astype(float)) for b, k in zip(boxes, kps)]
+            for result in self.model.predict(frames, conf=0.25, imgsz=key[1], device=self.device, half=self.half, verbose=False):
+                if result.keypoints is None or len(result.boxes) == 0:
+                    out.append([])
+                    continue
+                boxes = result.boxes.xyxy.cpu().numpy()
+                kps = np.concatenate([result.keypoints.xy.cpu().numpy(), result.keypoints.conf.cpu().numpy()[..., None]], axis=2)
+                out.append([(tuple(float(v) for v in b), k.astype(float)) for b, k in zip(boxes, kps)])
+        return out
 
 
 class _TrackerProcess:

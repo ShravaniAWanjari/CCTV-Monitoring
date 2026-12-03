@@ -16,7 +16,7 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from cctv import clips, config, crowdcount, phonecues, scene, sources, zoom
+from cctv import accel, clips, config, crowdcount, phonecues, scene, sources, zoom
 from cctv.detector import TrackerClient
 from cctv.fire import FireEngine, FireRule
 from cctv.intrusion import Rule, zones_to_pixels
@@ -221,9 +221,9 @@ class LiveReader(threading.Thread):
                 if not ok:
                     self.failed = True
                     return
-                ok, data = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                data = accel.encode_jpeg(frame, 92)
                 with self.lock:
-                    self.buffer.append((self.count, data.tobytes()))
+                    self.buffer.append((self.count, data))
                     self.count += 1
         finally:
             self.capture.release()
@@ -676,7 +676,7 @@ class CameraRunner:
     def _process(self, frame, seconds, engines, tracker, detector, region, width, height, fire_engines=(), fire_detector=None):
         self.full, self.full_at = frame, time.time()
         if getattr(self, 'moments', None) is not None:
-            self.moments.append((seconds, cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()))
+            self.moments.append((seconds, accel.encode_jpeg(frame, 85)))
         rows, flagged, inside, waiting, labels = [], set(), set(), set(), {}
         laps = self.laps = {}          # milliseconds spent in each stage of this frame, for the console's status report
 
@@ -957,8 +957,7 @@ class CameraRunner:
             height, width = frame.shape[:2]
             scale = min(1.0, config.PREVIEW_WIDTH / width)
             view = cv2.resize(frame, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else frame
-            ok, buffer = cv2.imencode('.jpg', view, [cv2.IMWRITE_JPEG_QUALITY, 72])
-            self.jpeg, self.jpeg_overlay = buffer.tobytes(), overlay
+            self.jpeg, self.jpeg_overlay = accel.encode_jpeg(view, 72), overlay
             self.seq += 1
         now = time.time()
         if self.camera['source'].live and self.stats.get('detecting') and now - self._clip_at >= 1.0 / CLIP_FPS:
@@ -969,7 +968,7 @@ class CameraRunner:
                 height, width = frame.shape[:2]
                 scale = min(1.0, CLIP_WIDTH / width)
                 small = cv2.resize(frame, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_LINEAR) if scale < 1 else frame
-                data = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+                data = accel.encode_jpeg(small, 70)
             self.recent.append((data, overlay))
 
     def snapshot(self, width=None):
@@ -980,8 +979,7 @@ class CameraRunner:
         if width and frame.shape[1] > width:
             scale = width / frame.shape[1]
             frame = cv2.resize(frame, (int(width), int(frame.shape[0] * scale)), interpolation=cv2.INTER_AREA)
-        ok, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 88 if width is None else 80])
-        return buffer.tobytes()
+        return accel.encode_jpeg(frame, 88 if width is None else 80)
 
 
 # ── boxes as data ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1034,4 +1032,4 @@ def annotate(jpeg, overlay):
     view = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
     if view is None:
         return jpeg
-    return cv2.imencode('.jpg', draw_overlay(view, overlay), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    return accel.encode_jpeg(draw_overlay(view, overlay), 80)

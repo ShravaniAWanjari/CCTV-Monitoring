@@ -108,6 +108,35 @@ def zoom_people():
 
 def tiles_per_frame():
     return int(_TILES_SET) if _TILES_SET else CPU_TILES_PER_FRAME if on_cpu() else 0
+
+# Cross-camera batching (batching.py): the cameras' frames that are waiting at the same moment go through a model in one pass.
+# `auto` (default) batches on an NVIDIA GPU only; `on` batches anywhere, `off` does one frame a call as before.
+# CCTV_BATCH_MAX is the most frames in a pass (16), CCTV_BATCH_WAIT_MS how long the first waits for company (2).
+_BATCH_SET = os.environ.get('CCTV_BATCH', 'auto').strip().lower()
+
+
+def batching_on(device):
+    if _BATCH_SET in ('1', 'on', 'true', 'yes'):
+        return True
+    if _BATCH_SET in ('0', 'off', 'false', 'no'):
+        return False
+    return str(device).startswith('cuda')
+
+
+def _number(name, default, cast):
+    try:
+        return cast(os.environ.get(name, '').strip() or default)
+    except ValueError:
+        return cast(default)
+
+
+def batch_max():
+    return max(1, _number('CCTV_BATCH_MAX', 16, int))
+
+
+def batch_wait_ms():
+    return max(0.0, _number('CCTV_BATCH_WAIT_MS', 2.0, float))
+
 # The live preview is downscaled to this width before it is JPEG-encoded.
 PREVIEW_WIDTH = int(os.environ.get('CCTV_PREVIEW_WIDTH', 960))
 

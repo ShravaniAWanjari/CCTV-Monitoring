@@ -116,6 +116,10 @@ def stream_address(source):
 
 
 def open_capture(address):
+    from cctv import accel
+    on_gpu = accel.open_file(address)          # a video file is decoded by the GPU's decoder chip when there is one
+    if on_gpu is not None:
+        return on_gpu
     capture = cv2.VideoCapture(address, cv2.CAP_FFMPEG)
     if not capture.isOpened():
         capture.release()
