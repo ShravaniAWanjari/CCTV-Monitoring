@@ -193,3 +193,5 @@ body:has(.gal) { background: var(--g-canvas); }
 body:has(.gal) .apop { bottom: 96px; }
 /* On a phone the list itself is the feed of new alerts, and the pop-ups would sit on the action buttons, so they are left out here */
 @media (max-width: 760px) { body:has(.gal) .apop { display: none; } }
+
+.gal__titlerow { display: flex; align-items: center; gap: 12px; }

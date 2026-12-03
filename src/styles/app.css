@@ -200,7 +200,7 @@ button.chip[aria-pressed='true'] { background: var(--q-ai); color: var(--c-white
 .prio--fixed { box-sizing: border-box; width: 104px; justify-content: center; padding: 0 6px; }   /* every level tag the same length */
 .prio--P1 { background: var(--q-p1); color: var(--c-white); border-color: var(--q-p1); }
 .prio--P2 { background: var(--q-p2); color: var(--c-white); border-color: var(--q-p2); }
-.prio--P3 { background: var(--q-p3); color: var(--c-white); border-color: var(--q-p3); }
+.prio--P3 { background: var(--q-p3); color: var(--q-p3-ink); border-color: var(--q-p3); }
 .prio--P4 { background: var(--q-p4); color: var(--q-p4-ink); border-color: var(--q-p4); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; background: var(--q-faint); }

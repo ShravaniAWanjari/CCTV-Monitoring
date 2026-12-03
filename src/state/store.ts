@@ -4,7 +4,7 @@ import { createStore, uid, useStore } from '../lib/persist';
 import { demoSetup } from '../lib/setup';
 import { seedHistory, seedOpenNow } from '../data/history';
 import { DOWN_FOR_MIN, AREA_DEPARTMENT, POLICIES, TEAMS, USERS, seedAlerts, seedCameras, seedRules, seedWalls, AREAS } from '../data/seed';
-import type { ActivityEntry, Alert, Camera, Policy, Report, ReportType, Rule, User, Wall } from '../data/types';
+import type { ActivityEntry, Alert, Camera, Policy, Priority, Report, ReportType, Rule, User, Wall } from '../data/types';
 
 // Shared state for every screen. Seed times are relative to the first time the
 // prototype opens, so the sample alerts always look recent.
@@ -20,9 +20,12 @@ const setup = () => demoSetup(Date.now());
 
 export const cameraStore = createStore<Camera[]>('cameras', () => setup()?.cameras ?? seedCameras(Date.now()));
 export const ruleStore = createStore<Rule[]>('rules', () => setup()?.rules ?? seedRules(cameraStore.get(), Date.now()));
+/** Only real cameras (the ones with a video or stream, run by the detection service) have alerts. The other cameras are dots on the
+ *  map: no sample alert is made for them, so nothing on screen is a detection we cannot make. */
+const isReal = (id: string) => !!cameraStore.get().find((c) => c.id === id)?.source;
 export const alertStore = createStore<Alert[]>('alerts', () => {
   const now = Date.now();
-  return setup()?.alerts ?? [...seedHistory(now, cameraStore.get(), ruleStore.get()), ...seedAlerts(now), ...seedOpenNow(now, cameraStore.get(), ruleStore.get())];
+  return setup()?.alerts ?? [...seedHistory(now, cameraStore.get(), ruleStore.get()), ...seedAlerts(now), ...seedOpenNow(now, cameraStore.get(), ruleStore.get())].filter((a) => isReal(a.cameraId));
 });
 export const wallStore = createStore<Wall[]>('walls', () => setup()?.walls ?? seedWalls(cameraStore.get()));
 export const policyStore = createStore<Policy[]>('policies', () => setup()?.policies ?? POLICIES);
@@ -52,6 +55,28 @@ function repairAlertIds() {
   if (top >= counters.get().alert) counters.set((c) => ({ ...c, alert: top + 1 }));
 }
 repairAlertIds();
+
+/** A browser that saved alerts of the sample cameras (from before they stopped having any) loses them. Runs once when the console loads. */
+function dropSampleCameraAlerts() {
+  if (alertStore.get().some((a) => !isReal(a.cameraId))) alertStore.set((list) => list.filter((a) => isReal(a.cameraId)));
+}
+dropSampleCameraAlerts();
+
+/** The levels of the use cases the service really runs: fire, smoke, collision and spill are P1 (incidents); intrusion, near miss, vehicle and
+ *  person proximity, speeding and crowd gathering are P2; phone use, dwell time and people counting are P3. A browser that saved the
+ *  rules and alerts before this takes the new levels once; a level an admin sets afterwards is left alone. */
+const USE_CASE_LEVEL: Record<string, Priority> = { 'R-14': 'P2', 'R-15': 'P1', 'R-16': 'P3', 'R-17': 'P3', 'R-18': 'P3', 'R-19': 'P2', 'R-20': 'P3', 'R-21': 'P2', 'R-22': 'P1', 'R-23': 'P1', 'R-24': 'P2' };
+function applyUseCaseLevels() {
+  try {
+    if (localStorage.getItem('gyt.levels.v1')) return;
+    localStorage.setItem('gyt.levels.v1', '1');
+  } catch {
+    return;
+  }
+  ruleStore.set((list) => list.map((r) => (USE_CASE_LEVEL[r.id] ? { ...r, priority: USE_CASE_LEVEL[r.id], report: r.id === 'R-24' ? 'Observation' : r.report } : r)));
+  alertStore.set((list) => list.map((a) => (USE_CASE_LEVEL[a.ruleId] ? { ...a, priority: USE_CASE_LEVEL[a.ruleId] } : a)));
+}
+applyUseCaseLevels();
 
 /** Sample videos no longer shipped: the long berth 3 gate video, cut into one clip per use case (intrusion, vehicle dwell,
  *  pedestrian vehicle proximity). A browser that saved its cameras before that still points those cameras at it, and sends

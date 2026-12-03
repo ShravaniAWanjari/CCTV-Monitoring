@@ -35,6 +35,13 @@
   --g-light: #E6E6E9;          /* lines and borders */
   --g-canvas: #F4F4F5;         /* page background */
   --g-white: #FFFFFF;
+  /* Priority colours, kept soft for long viewing: muted red, burnt orange, and a warm yellow that takes dark text. */
+  --g-orange: #C6722B;         /* P2 */
+  --g-yellow: #E4B64A;         /* P3 */
+  --g-esc-ink: #7A4A12;        /* text on the yellow escalated label */
+  --g-green: #4F9D69;          /* healthy */
+  --g-orange-wash: color-mix(in srgb, var(--g-orange) 12%, var(--g-white));
+  --g-yellow-wash: color-mix(in srgb, var(--g-yellow) 22%, var(--g-white));
   --g-red-wash: color-mix(in srgb, var(--g-red) 8%, var(--g-white));
   --g-hover: color-mix(in srgb, var(--g-light) 55%, var(--g-white));
 
@@ -99,6 +106,7 @@
   --q-p3: var(--c-brown);
   --q-p4: var(--c-yellow);
   --q-p4-ink: var(--c-black);
+  --q-p3-ink: var(--c-white);
 
   --q-night: var(--c-black);
   --q-night-2: var(--c-black);
@@ -158,9 +166,9 @@
   --m-box-a: color-mix(in srgb, var(--c-blue) 62%, var(--c-white));
   --m-box-b: color-mix(in srgb, var(--c-green) 58%, var(--c-white));
   --m-box-c: color-mix(in srgb, var(--c-orange) 52%, var(--c-white));
-  --m-ok: var(--c-green);
-  --m-warn: var(--c-orange);
-  --m-obs: var(--c-yellow);
-  --m-crit: var(--c-red);
+  --m-ok: var(--g-green);
+  --m-warn: var(--g-orange);
+  --m-obs: var(--g-yellow);
+  --m-crit: var(--g-red);
   --m-off: color-mix(in srgb, var(--c-grey) 55%, var(--c-white));
 }

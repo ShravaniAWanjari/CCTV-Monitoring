@@ -83,7 +83,7 @@
 .wtile__prio:not(:disabled):hover { filter: brightness(1.08); }
 .wtile__prio--P1 { background: var(--q-p1); }
 .wtile__prio--P2 { background: var(--q-p2); box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-white) 70%, transparent), 0 2px 8px color-mix(in srgb, var(--c-black) 35%, transparent); }
-.wtile__prio--P3 { background: var(--q-p3); }
+.wtile__prio--P3 { background: var(--q-p3); color: var(--q-p3-ink); }
 .wtile__prio--P4 { background: var(--q-p4); color: var(--q-p4-ink); }
 
 /* Cast to display: the fourth header button, with a small menu under it. */
@@ -121,3 +121,10 @@
 .fsbox:fullscreen .camview { width: min(100vw, calc(100vh * var(--ar, 1.7778))); border-radius: 0; }
 .fsbox--filled { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; background: var(--c-black); }
 .fsbox--filled .camview { width: min(100vw, calc(100vh * var(--ar, 1.7778))); border-radius: 0; }
+
+.fsbox__btn.is-exit { width: auto; gap: 8px; padding: 0 12px; font: inherit; font-size: 13.5px; font-weight: 500; opacity: 1; }
+
+/* Full-screen wall bar: the logo carries a top alignment of its own, which left it above the title; everything sits on one centre line. */
+.wallscreen__bar > * { align-self: center; line-height: 1; }
+.wallscreen__bar > img { align-self: center !important; display: block; }
+.wallscreen__bar .chip { height: 28px; display: inline-flex; align-items: center; }

@@ -48,8 +48,6 @@ export function isLeader(now: number) {
 }
 
 const BASE_ACTIVITY: Record<string, number> = { quay: 7, deck: 5, yard: 2, reefer: 2, gate: 6, workshop: 3, hazmat: 1, perimeter: 1 };
-const WEIGHT: Record<string, number> = { P1: 1, P2: 3, P3: 3, P4: 2 };
-const MAX_OPEN = 6;
 
 export function scheduleActive(rule: Rule, now: number) {
   const h = new Date(now).getHours();
@@ -287,25 +285,6 @@ export function raiseFromEvent(ev: BackendEvent, rule: Rule, cam: Camera): Alert
   return alert;
 }
 
-function generate(now: number) {
-  const cams = cameraStore.get();
-  const camById = new Map(cams.map((c) => [c.id, c]));
-  const openNow = alertStore.get().filter((a) => a.state === 'new' || a.state === 'escalated');
-  // Keep the demo readable: no new alerts while plenty are still waiting.
-  if (openNow.length >= MAX_OPEN) return;
-  const busy = new Set(openNow.map((a) => a.cameraId));
-  const live = ruleStore.get().filter((r) => r.mode === 'live' && r.cameraIds.length && scheduleActive(r, now));
-  const pool = live.flatMap((r) => Array.from({ length: WEIGHT[r.priority] }, () => r));
-  for (let tries = 0; tries < 6 && pool.length; tries++) {
-    const rule = pool[Math.floor(Math.random() * pool.length)];
-    // Real cameras (a link or an uploaded video) get their alerts from the detection service, never from here.
-    const options = rule.cameraIds.map((id) => camById.get(id)).filter((c): c is Camera => !!c && !c.source && c.status !== 'offline' && !busy.has(c.id));
-    if (!options.length) continue;
-    raiseFor(rule, options[Math.floor(Math.random() * options.length)]);
-    return;
-  }
-}
-
 function followUp(now: number) {
   const policies = new Map(policyStore.get().map((p) => [p.priority, p]));
   const cams = new Map(cameraStore.get().map((c) => [c.id, c]));
@@ -382,7 +361,6 @@ function updateActivity() {
 /** Mount once per window. */
 export function useEngine() {
   useEffect(() => {
-    let nextAt = Date.now() + 15 * SEC;
     let tick = 0;
     updateActivity();
     const t = window.setInterval(() => {
@@ -390,10 +368,6 @@ export function useEngine() {
       tick++;
       if (tick % 4 === 0) updateActivity();
       if (!sessionStore.get().live || !isLeader(now)) return;
-      if (now >= nextAt) {
-        generate(now);
-        nextAt = now + (45 + Math.random() * 30) * SEC;
-      }
       followUp(now);
     }, SEC);
     return () => window.clearInterval(t);

@@ -19,7 +19,9 @@ walk('src');
 // tokens.css itself may hold only the eight colours and white.
 const ALLOWED = new Set(['#dc2626', '#2563eb', '#35b9f1', '#0ea5e9', '#005972', '#009fe3', '#f4ec94', '#0f242a', '#0c323d', '#899397', '#ea580c', '#b45309', '#ffc72c', '#16a34a', '#7c3aed', '#64748b', '#e5e9f0', '#000000', '#ffffff',
   // GYT palette (--g-*): red, black, two greys, light grey, canvas
-  '#c8102e', '#111113', '#6e6e76', '#a3a3aa', '#e6e6e9', '#f4f4f5']);
+  '#c8102e', '#111113', '#6e6e76', '#a3a3aa', '#e6e6e9', '#f4f4f5',
+  // GYT priority colours, kept soft: orange (P2), yellow (P3), green (healthy)
+  '#c6722b', '#e4b64a', '#4f9d69', '#7a4a12']);
 for (const m of readFileSync('src/styles/tokens.css', 'utf8').matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
   if (!ALLOWED.has(m[0].toLowerCase())) bad.push(`src/styles/tokens.css  ${m[0]} is not one of the palette colours`);
 }

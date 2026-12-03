@@ -291,11 +291,11 @@ export function draftRuleFromText(text: string, cameras: Camera[], areas: Area[]
   else if (/\bhigh\b|asap|quickly/.test(t)) priority = 'P2';
   else if (/\blow\b|just log|only log|record only/.test(t)) priority = 'P4';
   else {
-    priority = condition === 'smoke' || /exclusion|imdg|hazard/.test(t) ? 'P1' : condition === 'crowd' ? 'P3' : 'P2';
+    priority = condition === 'smoke' || condition === 'spill' || condition === 'collision' ? 'P1' : condition === 'crowd' || condition === 'phone' ? 'P3' : 'P2';
     assumed.push(`Alert criticality ${priority} suggested from what the rule watches for`);
   }
 
-  const report: ReportType | 'none' = priority === 'P1' ? 'Incident' : priority === 'P4' ? 'none' : subject === 'vehicle' || /lane/.test(t) ? 'Near miss' : 'Observation';
+  const report: ReportType | 'none' = priority === 'P1' ? 'Incident' : priority === 'P4' ? 'none' : 'Observation';
   const classification: Classification = condition === 'smoke' || condition === 'spill' ? 'Unsafe condition' : 'Unsafe act';
 
   const rule = { subject, condition, durationSec, ppe, crowdOver, schedule, priority, report, classification, cameraIds, zoneIds, name: '' };

@@ -27,7 +27,7 @@ const RANGES: { value: Range; label: string; title: string; ms: number }[] = [
   { value: 'custom', label: 'Custom', title: 'chosen period', ms: 0 },
 ];
 const LEVEL_COLOR: Record<Priority, string> = { P1: 'var(--q-p1)', P2: 'var(--q-p2)', P3: 'var(--q-p3)', P4: 'var(--q-p4)' };
-const RECORD_COLOR: Record<ReportType, string> = { Incident: 'var(--q-p1)', 'Near miss': 'var(--q-ink)', Observation: 'var(--c-blue-dark)' };
+const RECORD_COLOR: Record<ReportType, string> = { Incident: 'var(--q-p1)', 'Near miss': 'var(--q-p3)', Observation: 'var(--q-p3)' };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayName = (ts: number) => `${new Date(ts).getDate()} ${MONTHS[new Date(ts).getMonth()]}`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

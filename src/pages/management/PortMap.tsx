@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { memo, useMemo, useRef, useState, type PointerEvent as RPointerEvent, useLayoutEffect } from 'react';
 import { Icon } from '../../components/Icon';
 import type { Camera } from '../../data/types';
 import { AREAS_MAP, areaKeyOf, MAP_H, MAP_W, pointsOf, project, spotOf, unproject, type AreaKey, type Health, type Pt } from './model';
@@ -102,22 +102,28 @@ const Scenery = memo(function Scenery() {
   );
 });
 
-const RADIUS: Record<Health, number> = { normal: 2.3, offline: 2.7, observation: 4.2, warning: 4.6, critical: 6.6 };
+const RADIUS: Record<Health, number> = { normal: 2.3, offline: 5.2, observation: 4.2, warning: 4.6, critical: 6.6 };
 const ORDER: Health[] = ['normal', 'offline', 'observation', 'warning', 'critical'];
 
 export interface PortMapProps {
   cams: Camera[];
   health: Map<string, Health>;
   /** Show only cameras of this health. */
-  filter?: Health | 'all';
+  filter?: Health | 'all' | 'live';
   /** Dim every camera outside this area, and mark the area. */
   focus?: AreaKey;
+  /** Cameras with an alert that has just arrived: they pulse. */
+  fresh?: Set<string>;
   /** Cameras to ring (group dialog). */
   selected?: Set<string>;
   /** A click on a camera. */
   onPick?: (c: Camera) => void;
   /** The pointer is over a camera (or has left it: null). */
-  onHover?: (c: Camera | null) => void;
+  onHover?: (c: Camera | null, at?: { x: number; y: number }) => void;
+  /** Where the active camera's dot is inside the map box (follows pan and zoom), or null. */
+  onAnchor?: (at: { x: number; y: number } | null) => void;
+  /** A click on empty map (not a drag, not a camera). */
+  onBlank?: () => void;
   /** A click on an area's label. */
   onArea?: (key: AreaKey) => void;
   callouts?: boolean;
@@ -130,19 +136,41 @@ export interface PortMapProps {
   compact?: boolean;
 }
 
-export function PortMap({ cams, health, filter = 'all', focus, selected, onPick, onHover, onArea, callouts = true, draw, active, className, compact }: PortMapProps) {
+export function PortMap({ cams, health, filter = 'all', focus, selected, fresh, onPick, onHover, onAnchor, onBlank, onArea, callouts = true, draw, active, className, compact }: PortMapProps) {
   const svg = useRef<SVGSVGElement>(null);
   const [view, setView] = useState({ k: 1, cx: MAP_W / 2, cy: MAP_H / 2 });
   const drag = useRef<{ x: number; y: number; cx: number; cy: number; moved: boolean } | null>(null);
 
   const dots = useMemo(() => cams.map((c) => ({ c, h: health.get(c.id) ?? ('normal' as Health), at: project(spotOf(c)), area: areaKeyOf(c) })), [cams, health]);
-  const shown = useMemo(() => dots.filter((d) => filter === 'all' || d.h === filter).sort((a, b) => ORDER.indexOf(a.h) - ORDER.indexOf(b.h)), [dots, filter]);
+  // Real cameras (running on a video or stream, with detection) are drawn last, so they sit on top of the sample ones.
+  const shown = useMemo(() => dots.filter((d) => filter === 'all' || (filter === 'live' ? !!d.c.source : d.h === filter)).sort((a, b) => ORDER.indexOf(a.h) - ORDER.indexOf(b.h) || Number(!!a.c.source) - Number(!!b.c.source)), [dots, filter]);
   const counts = useMemo(() => {
     const n = {} as Record<AreaKey, number>;
     for (const a of AREAS_MAP) n[a.key] = 0;
     for (const c of cams) n[areaKeyOf(c)]++;
     return n;
   }, [cams]);
+
+  // Keep the controls glued to the active dot as the map pans, zooms or resizes.
+  const moved = useRef(false);
+  useLayoutEffect(() => {
+    if (!onAnchor) return;
+    const place = () => {
+      const d = active ? dots.find((x) => x.c.id === active) : undefined;
+      const el = svg.current;
+      const m = el?.getScreenCTM();
+      const host = el?.parentElement?.getBoundingClientRect();
+      if (!d || !el || !m || !host) return onAnchor(null);
+      const p = el.createSVGPoint();
+      p.x = d.at[0];
+      p.y = d.at[1];
+      const v = p.matrixTransform(m);
+      onAnchor({ x: v.x - host.left, y: v.y - host.top });
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [view, active, dots, onAnchor]);
 
   const w = MAP_W / view.k, h = MAP_H / view.k;
   const clamp = (cx: number, cy: number, k: number) => ({ k, cx: Math.min(MAP_W - MAP_W / k / 2, Math.max(MAP_W / k / 2, cx)), cy: Math.min(MAP_H - MAP_H / k / 2, Math.max(MAP_H / k / 2, cy)) });
@@ -164,6 +192,8 @@ export function PortMap({ cams, health, filter = 'all', focus, selected, onPick,
   const up = (e: RPointerEvent<SVGSVGElement>) => {
     const d = drag.current;
     drag.current = null;
+    moved.current = !!d?.moved;
+    if (d && !d.moved && onBlank && !(e.target as Element).closest('.pm-dot, .pm-callout')) onBlank();
     if (!d || d.moved || !draw || !svg.current || draw.closed) return;
     const m = svg.current.getScreenCTM();
     if (!m) return;
@@ -200,16 +230,28 @@ export function PortMap({ cams, health, filter = 'all', focus, selected, onPick,
             return (
               <g
                 key={c.id}
-                className={`pm-dot pm-dot--${hh}${dim ? ' is-dim' : ''}${on ? ' is-on' : ''}${active === c.id ? ' is-active' : ''}${onPick ? ' is-pick' : ''}`}
-                onClick={onPick ? () => onPick(c) : undefined}
-                onPointerEnter={onHover ? () => !drag.current?.moved && onHover(c) : undefined}
+                className={`pm-dot pm-dot--${hh}${dim ? ' is-dim' : ''}${on ? ' is-on' : ''}${active === c.id ? ' is-active' : ''}${onPick ? ' is-pick' : ''}${c.source ? ' is-live' : ''}`}
+                onClick={onPick ? () => { if (moved.current) return (moved.current = false); onPick(c); } : undefined}
+                onPointerEnter={
+                  onHover
+                    ? (e) => {
+                        if (drag.current?.moved) return;
+                        // Where the dot is inside the map box, so the hover controls can sit right above it.
+                        const b = e.currentTarget.getBoundingClientRect();
+                        const host = svg.current?.parentElement?.getBoundingClientRect();
+                        onHover(c, host ? { x: b.left + b.width / 2 - host.left, y: b.top + b.height / 2 - host.top } : undefined);
+                      }
+                    : undefined
+                }
                 onPointerLeave={onHover ? () => onHover(null) : undefined}
               >
                 <title>{`${c.id} · ${c.name}`}</title>
                 {onPick && <circle className="pm-hit" cx={at[0]} cy={at[1]} r={Math.max(r + 2.5, 5) * 1} />}
                 {on && <circle className="pm-ring" cx={at[0]} cy={at[1]} r={r + 3 * scale} />}
-                <circle className="pm-core" cx={at[0]} cy={at[1]} r={r} />
-                {hh === 'critical' && (
+                {fresh?.has(c.id) && c.source && <circle className="pm-pulse" cx={at[0]} cy={at[1]} r={r + 2 * scale} />}
+                {c.source && <circle className="pm-livering" cx={at[0]} cy={at[1]} r={Math.max(r, 3.2 * scale) + 3 * scale} />}
+                <circle className="pm-core" cx={at[0]} cy={at[1]} r={c.source ? Math.max(r, 3.2 * scale) : r} />
+                {((hh === 'critical' && c.source) || hh === 'offline') && (
                   <text className="pm-bang" x={at[0]} y={at[1] + 3.2 * scale} textAnchor="middle" fontSize={9 * scale}>
                     !
                   </text>

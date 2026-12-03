@@ -38,8 +38,9 @@
   --q-good-border: var(--g-light);
   --q-live: var(--g-black);
   --q-p1: var(--g-red);
-  --q-p2: var(--g-black);
-  --q-p3: var(--g-grey);
+  --q-p2: var(--g-orange);
+  --q-p3: var(--g-yellow);
+  --q-p3-ink: var(--g-black);
   --q-p4: var(--g-grey-2);
   --q-p4-ink: var(--g-white);
   --q-chart-1: var(--g-black);

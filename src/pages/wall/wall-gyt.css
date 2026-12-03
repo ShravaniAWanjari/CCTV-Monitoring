@@ -1,7 +1,7 @@
 /* GYT redesign of the Video wall. Same palette and type as the Overview (overview-gyt.css supplies the .gyt token remap,
    the header pieces .ovhead__*, .gbtn and .seg). The frame is white; the wall itself stays dark, as a control-room screen. */
 
-.page.gwall {
+.gwall {
   --q-night: var(--g-black);
   --q-night-2: color-mix(in srgb, var(--g-black) 90%, var(--g-white));
   --q-night-3: color-mix(in srgb, var(--g-black) 75%, var(--g-white));
@@ -184,3 +184,10 @@ body:has(.gwall) { background: var(--g-canvas); }
   .gwall__bar > .spacer { display: none; }
   .gedit__fields { grid-template-columns: 1fr; }
 }
+
+/* As a tab of Camera Management: no page padding of its own, and a height that leaves room for that page's title and tabs. */
+/* The tiles keep a 16:9 picture: the screen takes its height from its width, so the wall grows taller instead of stretching the video. */
+.gwall.is-embedded { height: auto; min-height: 0; }
+.gwall.is-embedded .gwall__body { flex: none; align-items: stretch; }
+.gwall.is-embedded .gwall__screen { flex: none; aspect-ratio: 16 / 9; }
+.gwall.is-embedded .gnav { min-height: 520px; }

@@ -34,7 +34,7 @@ const savedView = (): View => {
   }
 };
 
-type Show = 'all' | 'nozones' | 'norules' | 'issues';
+type Show = 'all' | 'nozones' | 'norules' | 'issues' | 'recent';
 const STATUS_TEXT: Record<Camera['status'], string> = { online: 'Online', degraded: 'Degraded', offline: 'Offline' };
 
 /** Departments in their usual order, then any others the register uses. */
@@ -61,7 +61,7 @@ export function Cameras({ embedded = false }: { embedded?: boolean } = {}) {
   const [q, setQ] = useState('');
   // The Overview's coverage gaps open this list already narrowed: ?coverage=no-zones or no-rules.
   const [coverage] = useSearchParams();
-  const [show, setShow] = useState<Show>(coverage.get('coverage') === 'no-zones' ? 'nozones' : coverage.get('coverage') === 'no-rules' ? 'norules' : 'all');
+  const [show, setShow] = useState<Show>(coverage.get('coverage') === 'no-zones' ? 'nozones' : coverage.get('coverage') === 'no-rules' ? 'norules' : 'recent');
   const [view, setViewState] = useState<View>(savedView);
   const [importing, setImporting] = useState(false);
   const setView = (v: View) => {
@@ -83,8 +83,10 @@ export function Cameras({ embedded = false }: { embedded?: boolean } = {}) {
     nozones: scoped.filter((c) => c.zones.length === 0).length,
     norules: scoped.filter((c) => !watched.has(c.id)).length,
     issues: scoped.filter((c) => c.status !== 'online').length,
+    // The use-case cameras: every camera with a video or stream the detection service reads, and any added later.
+    recent: scoped.filter((c) => c.source).length,
   };
-  const list = scoped.filter((c) => show === 'all' || (show === 'nozones' ? c.zones.length === 0 : show === 'norules' ? !watched.has(c.id) : c.status !== 'online'));
+  const list = scoped.filter((c) => show === 'all' || (show === 'nozones' ? c.zones.length === 0 : show === 'norules' ? !watched.has(c.id) : show === 'recent' ? !!c.source : c.status !== 'online'));
   const online = cams.filter((c) => c.status === 'online').length;
   const narrowed = depts.length > 0 || areas.length > 0 || q.trim() !== '';
   const SHOWS: { value: Show; label: string }[] = [
@@ -92,6 +94,7 @@ export function Cameras({ embedded = false }: { embedded?: boolean } = {}) {
     { value: 'nozones', label: 'Need zones' },
     { value: 'norules', label: 'No rule' },
     { value: 'issues', label: 'Offline or degraded' },
+    { value: 'recent', label: 'Recently viewed' },
   ];
 
   return (

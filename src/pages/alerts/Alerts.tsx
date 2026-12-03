@@ -119,7 +119,12 @@ export function Alerts() {
     <div className="page page--wide gyt gal">
       <header className="gal__head">
         <div className="ovhead__title">
-          <h1>Alerts</h1>
+          <div className="gal__titlerow">
+            <h1>Alerts</h1>
+            <Link to="/m" className="gbtn gbtn--icon gbtn--sm" title="The phone app: home, alerts, reported and profile, as a supervisor sees them" aria-label="Open the phone app">
+              <Icon name="mobile" size={16} />
+            </Link>
+          </div>
           <p className="ovhead__sub">
             <span>{areas === 'all' ? 'All areas' : TEAMS_BY_ID[me.teamId]?.name}</span>
             <span className="ovhead__sep" aria-hidden="true" />

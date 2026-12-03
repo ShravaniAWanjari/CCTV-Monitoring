@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useEffect, useMemo, useRef, useState, createContext, useContext } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { AckDialog } from '../../components/AlertDialogs';
 import { Icon, Logo } from '../../components/Icon';
 import { CameraView, Choice, Empty, looseMatch, Modal, PriorityBadge, Seg, StateChip, Switch, useConfirm } from '../../components/ui';
@@ -60,8 +60,24 @@ function readRail() {
 const PRIO_RANK = { P1: 0, P2: 1, P3: 2, P4: 3 } as const;
 const TILE_OPTIONS: Wall['rollingTiles'][] = [4, 9, 16, 25];
 
-export function VideoWall() {
-  const { wallId } = useParams();
+/** Where the wall's own links go. On its page they are /wall; inside Camera Management (a tab there) they stay in that page. */
+const WallPaths = createContext<(id?: string) => string>((id) => (id ? `/wall/${id}` : '/wall'));
+
+/** `embedded`: shown as a tab of Camera Management, which has its own title and tabs. */
+export function VideoWall({ embedded = false }: { embedded?: boolean } = {}) {
+  const toWall = useMemo(() => (embedded ? (id?: string) => `/management?tab=wall${id ? `&wall=${id}` : ''}` : (id?: string) => (id ? `/wall/${id}` : '/wall')), [embedded]);
+  return (
+    <WallPaths.Provider value={toWall}>
+      <WallPage embedded={embedded} />
+    </WallPaths.Provider>
+  );
+}
+
+function WallPage({ embedded }: { embedded: boolean }) {
+  const toWall = useContext(WallPaths);
+  const [sp] = useSearchParams();
+  const { wallId: routeWall } = useParams();
+  const wallId = embedded ? (sp.get('wall') ?? undefined) : routeWall;
   const nav = useNavigate();
   const me = useMe();
   const visible = useVisibleWalls();
@@ -234,10 +250,10 @@ export function VideoWall() {
   const pinnedCount = wall.pinned.slice(0, solo ? 0 : LAYOUT_SLOTS[wall.pinnedLayout]).filter(Boolean).length;
 
   return (
-    <div className="page page--wide gyt gwall">
+    <div className={`${embedded ? 'is-embedded ' : 'page page--wide '}gyt gwall`}>
       <header className="gwall__head">
         <div className="ovhead__title">
-          <h1>Video wall</h1>
+          {!embedded && <h1>Video wall</h1>}
           <p className="ovhead__sub">
             <span>{TEAMS_BY_ID[saved.teamId]?.name}</span>
             <span className="ovhead__sep" aria-hidden="true" />
@@ -255,7 +271,7 @@ export function VideoWall() {
         </div>
         <div className="gwall__tabs" role="tablist" aria-label="Walls" ref={tabsRef}>
           {visible.map((w) => (
-            <button key={w.id} type="button" role="tab" aria-selected={w.id === saved.id && !draft} onClick={() => (w.id === saved.id ? show({ kind: 'wall' }) : nav(`/wall/${w.id}`))} title={TEAMS_BY_ID[w.teamId]?.name}>
+            <button key={w.id} type="button" role="tab" aria-selected={w.id === saved.id && !draft} onClick={() => (w.id === saved.id ? show({ kind: 'wall' }) : nav(toWall(w.id)))} title={TEAMS_BY_ID[w.teamId]?.name}>
               {w.name}
               {w.teamId === me.teamId && <span className="gwall__mine">Your team</span>}
             </button>
@@ -410,7 +426,7 @@ export function VideoWall() {
                       deleteWall(saved.id);
                       setSettings(false);
                       toast(`${saved.name} deleted`);
-                      nav(next ? `/wall/${next.id}` : '/wall');
+                      nav(toWall(next?.id));
                     })
                 : undefined
             }
@@ -677,6 +693,7 @@ export function SettingsPanel({ wall, update, model, onClose, onDelete }: { wall
 /** Setting up a wall: its name, its team and its cameras. Built for large sites: tick an area to put all of its cameras on the
  *  wall at once, search to add or remove every match, and open an area only to pick single cameras or pin one. */
 export function EditPanel({ draft, setDraft, saved, onDone }: { draft: Wall; setDraft: (w: Wall) => void; saved: Wall; onDone: () => void }) {
+  const toWall = useContext(WallPaths);
   const cams = useCameras();
   const walls = useWalls();
   const me = useMe();
@@ -853,7 +870,7 @@ export function EditPanel({ draft, setDraft, saved, onDone }: { draft: Wall; set
               confirm.ask({ title: 'Delete this wall?', message: `“${saved.name}” is removed for everyone on its team.`, action: 'Delete wall' }, () => {
                 deleteWall(saved.id);
                 onDone();
-                nav('/wall');
+                nav(toWall());
               })
             }
           >
@@ -874,7 +891,7 @@ export function EditPanel({ draft, setDraft, saved, onDone }: { draft: Wall; set
             saveWall({ ...draft, name: draft.name.trim() });
             toast(`${draft.name.trim()} saved. Everyone on ${team?.name} sees the new layout.`);
             onDone();
-            if (isNew) nav(`/wall/${draft.id}`);
+            if (isNew) nav(toWall(draft.id));
           }}
         >
           Save wall
@@ -889,38 +906,54 @@ export function EditPanel({ draft, setDraft, saved, onDone }: { draft: Wall; set
  *  embedded in another site) the picture fills the browser window instead. */
 function FullScreenBox({ children }: { children: React.ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
-  const [native, setNative] = useState(false);
-  const [filled, setFilled] = useState(false);
-  const full = native || filled;
+  const native = useRef(false);
+  const [full, setFull] = useState(false);
+  // The picture fills the page straight away (so the button always does something), and the browser's own full screen is asked for
+  // on top of that where it is allowed. Leaving the browser's full screen (Esc) leaves this too.
   useEffect(() => {
-    const change = () => setNative(document.fullscreenElement === box.current);
+    const change = () => {
+      if (document.fullscreenElement === box.current) native.current = true;
+      else if (native.current) {
+        native.current = false;
+        setFull(false);
+      }
+    };
     document.addEventListener('fullscreenchange', change);
     return () => document.removeEventListener('fullscreenchange', change);
   }, []);
   useEffect(() => {
-    if (!filled) return;
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setFilled(false);
-    window.addEventListener('keydown', esc);
-    return () => window.removeEventListener('keydown', esc);
-  }, [filled]);
-  const toggle = async () => {
+    if (!full) return;
+    // Esc leaves full screen only: it must not also close the pop-up behind it.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopImmediatePropagation();
+      native.current = false;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+      setFull(false);
+    };
+    window.addEventListener('keydown', esc, true);
+    return () => window.removeEventListener('keydown', esc, true);
+  }, [full]);
+  const toggle = () => {
     if (full) {
-      if (native) await document.exitFullscreen().catch(() => undefined);
-      setFilled(false);
+      native.current = false;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+      setFull(false);
       return;
     }
+    setFull(true);
     try {
-      if (!box.current?.requestFullscreen) throw new Error('no full screen');
-      await box.current.requestFullscreen();
+      void box.current?.requestFullscreen?.()?.catch?.(() => undefined);
     } catch {
-      setFilled(true);
+      /* the page-filling view stays */
     }
   };
   return (
-    <div ref={box} className={`fsbox${filled ? ' fsbox--filled' : ''}`}>
+    <div ref={box} className={`fsbox${full ? ' fsbox--filled' : ''}`}>
       {children}
-      <button type="button" className="fsbox__btn" onClick={() => void toggle()} aria-label={full ? 'Exit full screen' : 'Full screen'} title={full ? 'Exit full screen' : 'Full screen'}>
+      <button type="button" className={`fsbox__btn${full ? ' is-exit' : ''}`} onClick={toggle} aria-label={full ? 'Exit full screen' : 'Full screen'} title={full ? 'Exit full screen  Esc' : 'Full screen'}>
         <Icon name={full ? 'shrink' : 'expand'} size={20} stroke={2} />
+        {full && <span>Exit full screen</span>}
       </button>
     </div>
   );

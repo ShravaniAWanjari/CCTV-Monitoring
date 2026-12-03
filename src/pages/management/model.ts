@@ -86,12 +86,16 @@ export function topAlertByCamera(alerts: Alert[]): Map<string, Priority> {
   return out;
 }
 
-/** Offline first; then critical (an open P1 or P2 alert); then warning (a degraded picture); then observation (a lesser open alert, P3 or P4); else normal. */
+/** Offline first; then, for a real camera, critical (an open P1 alert), warning (P2), observation (P3 or P4), and a degraded picture is a warning; else normal. */
 export function healthOf(c: Camera, top?: Priority): Health {
   if (c.status === 'offline') return 'offline';
-  if (top === 'P1' || top === 'P2') return 'critical';
-  if (c.status === 'degraded') return 'warning';
+  // Sample cameras are only dots: up or down. Alerts and a degraded picture are shown only for real cameras (a video or stream the
+  // detection service reads).
+  if (!c.source) return 'normal';
+  if (top === 'P1') return 'critical';
+  if (top === 'P2') return 'warning';
   if (top) return 'observation';
+  if (c.status === 'degraded') return 'warning';
   return 'normal';
 }
 
@@ -137,6 +141,7 @@ const rng = (seed: number) => () => {
 };
 
 const spots = new Map<string, Pt>();
+const liveSpots: Pt[] = [];
 /** Where a camera sits, in map coordinates: always inside its area, and the same every time. */
 export function spotOf(c: Camera): Pt {
   const hit = spots.get(c.id);
@@ -146,13 +151,16 @@ export function spotOf(c: Camera): Pt {
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const next = rng(hash(c.id));
   let p: Pt = [(x0 + x1) / 2, (y0 + y1) / 2];
-  for (let i = 0; i < 40; i++) {
+  // Real cameras are kept apart from each other, so two never sit on one spot.
+  const far = (q: Pt) => !c.source || liveSpots.every((o) => Math.hypot(o[0] - q[0], o[1] - q[1]) > 34);
+  for (let i = 0; i < (c.source ? 300 : 40); i++) {
     const q: Pt = [x0 + 8 + next() * (x1 - x0 - 16), y0 + 8 + next() * (y1 - y0 - 16)];
-    if (inside(area.poly, q)) {
+    if (inside(area.poly, q) && far(q)) {
       p = q;
       break;
     }
   }
+  if (c.source) liveSpots.push(p);
   spots.set(c.id, p);
   return p;
 }
