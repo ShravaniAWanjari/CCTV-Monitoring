@@ -51,6 +51,7 @@ PERSON_CLASS = 0
 VEHICLE_CLASSES = (2, 3, 5, 7)             # COCO: car, motorcycle, bus, truck
 VEHICLE_ID_OFFSET = 1_000_000              # vehicle track ids start here, so a person and a vehicle never share an id
 VEHICLE_FLOOR = 0.25                       # the detector's floor for vehicles; the rule's "sure" setting sits above it
+VEHICLE_REACH = 3.0                        # a vehicle can have moved this many of its own widths a second and still be the same track (a fast car at 3 frames a second moves about 2)
 OUTSIDE_ID = '__outside__'
 WHOLE_VIEW = dict(id='__view__', name='the camera view', kind='polygon', points=[[0, 0], [100, 0], [100, 100], [0, 100]])
 CONDITIONS = ('enters', 'dwells', 'outside', 'crosses', 'crowd', 'gathering', 'stopped',
@@ -618,7 +619,7 @@ class VehicleTracker:
     frame, so boxes that do not overlap are matched in a second pass by place and size: the nearest box of about the same
     size within `reach` of its own widths per second since it was last seen."""
 
-    def __init__(self, min_iou=0.3, min_hits=2, max_age=2.0, reach=1.5):
+    def __init__(self, min_iou=0.3, min_hits=2, max_age=2.0, reach=VEHICLE_REACH):
         self.min_iou, self.min_hits, self.max_age, self.reach = min_iou, min_hits, max_age, reach
         self.tracks, self.next_id = [], 1
 

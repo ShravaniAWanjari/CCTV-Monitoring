@@ -217,6 +217,8 @@ export interface Alert {
   clip?: string;
   /** The detection service's id for the event, so an alert is never created twice. */
   eventId?: string;
+  /** The vehicle the detection service followed, for rules where each vehicle is its own alert (speeding). */
+  trackId?: number;
   /** Detections of the same rule on the same camera while this alert was still open; they add to it, not to the list. */
   repeats?: number;
   /** When the latest of those repeat detections happened. */

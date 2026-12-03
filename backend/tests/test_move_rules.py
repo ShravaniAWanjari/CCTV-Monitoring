@@ -165,6 +165,43 @@ def test_parked_vehicle_is_not_speeding():
     assert run(engine, [[box(V + 1, 300, 400, 150, 100)] for _ in range(15)]) == []
 
 
+def parked_cars_at_different_distances():
+    """Seven parked cars down the picture: a car 1.5 m tall is 40 px at row 300 and 120 px at row 600 (height = 0.4 x (row - 200))."""
+    return [box(V + 10 + k, 100 + 150 * k, row, 3.0 * (0.4 * (row - 200)), 0.4 * (row - 200)) for k, row in enumerate((260, 300, 360, 420, 480, 540, 600))]
+
+
+def test_speed_is_ground_speed_so_a_far_car_reads_faster_than_a_near_one_at_the_same_pixels_a_second():
+    # Both move 40 px a frame (200 px/s). Metres a pixel = 1.5 / box height: far (row 300, 40 px tall) 0.0375, near (row 600, 120 px tall) 0.0125.
+    # So the far car does 7.5 m/s = 27 km/h and the near one 2.5 m/s = 9 km/h. One scale for the whole picture would call them equal.
+    def go(row):
+        engine = SpeedingRule([FULL], rule(min_frames=3), limit_kmh=18, metres_per_px=64 / W)
+        h = 0.4 * (row - 200)
+        frames = [parked_cars_at_different_distances() + [box(V + 1, 100 + 40 * k, row, 2.5 * h, h)] for k in range(15)]
+        return run(engine, frames), engine
+    far, engine = go(300)
+    assert engine.calibrated and far and far[0]['ground'] and 22 < far[0]['speed'] < 32
+    near, _ = go(600)
+    assert near == []
+
+
+def test_speeding_falls_back_to_the_rules_scale_when_the_vehicles_are_all_at_one_distance():
+    # no depth to learn from: boxes all the same size, so the rule's own scale (64 m across) applies, as before
+    engine = SpeedingRule([FULL], rule(min_frames=3), limit_kmh=30, metres_per_px=64 / W)
+    others = [box(V + 10 + k, 100 + 150 * k, 400, 150, 100) for k in range(7)]
+    alerts = run(engine, [others + [box(V + 1, 100 + 40 * k, 400, 150, 100)] for k in range(15)])
+    assert not engine.calibrated and alerts and not alerts[0]['ground'] and 30 < alerts[0]['speed'] < 45
+
+
+def test_the_vehicle_tracker_keeps_a_fast_car_at_three_frames_a_second():
+    from cctv.zonerules import VehicleTracker
+    tracker, ids = VehicleTracker(), set()
+    for k in range(8):                                   # a car 100 px wide moving 200 px/s (2 widths a second), seen every 0.33 s: boxes 67 px apart
+        x = 100 + 67 * k
+        out = tracker.update(k / 3, [(x, 300, x + 100, 360, 0.9)])
+        ids |= {t[0] for t in out}
+    assert len(ids) == 1
+
+
 # ── running ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_running_pace_is_in_body_heights():
     # 100 px tall person moving 40 px a frame at 5 fps = 2 body heights a second

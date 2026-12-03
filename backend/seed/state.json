@@ -1669,7 +1669,7 @@
    "minConfidence": 0.3,
    "repeatSec": 10,
    "crowdOver": 6,
-   "speedKmh": 10,
+   "speedKmh": 15,
    "metersAcross": 35,
    "schedule": "always",
    "mode": "live",

@@ -45,6 +45,13 @@ SPEED_WINDOW = 1.0                        # seconds a vehicle's speed is measure
 OWNER_PX = 150.0                           # default: an object this close to a person still has someone with it
 OBJECT_WOBBLE_PX = 10.0                    # a still object's box moves this much from noise alone
 TRAIL_SECONDS = 3.0
+SPEED_CAR_HEIGHT_M = 1.5                   # speeding: a typical car is this tall (metres); with its box height it gives metres a pixel at each row
+SPEED_CAL_MIN_VEHICLES = 6                 # vehicles seen at once or lately before the ground scale is learned
+SPEED_CAL_DEPTH = 1.3                      # and the tallest box must be this many times the smallest (different distances)
+SPEED_CAL_CONF = 0.5                       # only sure vehicle boxes teach the scale
+SPEED_CAL_EVERY = 1.0                      # seconds between fits
+SPEED_CAL_KEEP_SECONDS = 20.0              # a vehicle not seen for this long stops teaching
+SPEED_MIN_HEIGHT_PX = 12                   # boxes shorter than this (at 1280 px wide) are too small to size a car from
 PHONE_HOLD_SECONDS = 1.0                   # a phone the detector loses for less than this is still held
 PHONE_WRIST_REACH = 0.7                    # with the wrists seen, a phone object must be within this many shoulder widths of one:
                                            # a phone in use is in a hand; binoculars hanging on the chest are not
@@ -88,8 +95,10 @@ class _Trail:
         while self.points and seconds - self.points[0][0] > TRAIL_SECONDS:
             self.points.popleft()
 
-    def speed(self, seconds, window=1.0, min_span=0.5):
-        """(pixels a second, mean box height) over about `window` seconds, or None when the track is too new to say."""
+    def speed(self, seconds, window=1.0, min_span=0.5, metres_at=None):
+        """(pixels a second, mean box height) over about `window` seconds, or None when the track is too new to say. With
+        `metres_at` (a function of the picture row that gives metres a pixel there) the first number is metres a second instead:
+        the same pixels mean less ground near the top of the picture than at the bottom."""
         old = next((p for p in self.points if seconds - p[0] <= window + 0.3), None)
         if old is None or seconds - old[0] < min_span:
             return None
@@ -98,7 +107,10 @@ class _Trail:
         if dt <= 0:
             return None
         height = sum(p[3] for p in self.points if p[0] >= old[0]) / max(1, sum(1 for p in self.points if p[0] >= old[0]))
-        return math.hypot(new[1] - old[1], new[2] - old[2]) / dt, height
+        moved = math.hypot(new[1] - old[1], new[2] - old[2])
+        if metres_at is not None:
+            moved *= (metres_at(old[2]) + metres_at(new[2])) / 2
+        return moved / dt, height
 
     def moved(self, seconds, window=1.0):
         old = next((p for p in self.points if seconds - p[0] <= window + 0.3), None)
@@ -358,17 +370,68 @@ class TailgateRule(LineRule):
 
 # ── speed ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 class SpeedingRule(_SustainedRule):
+    """A vehicle goes faster than the limit for the rule's time. Speed is ground speed: how far its feet moved, in metres.
+
+    The picture is not one scale. A car near the camera is big and a car far away is small, so the same pixels a second mean
+    a slow car near the bottom of the picture and a fast one near the top. The rule learns the scale from the vehicles it sees:
+    a vehicle's box is taller the lower its feet are (height = a x row + b), and a typical car is SPEED_CAR_HEIGHT_M tall, so
+    metres a pixel at any row = that height / the box height there. Parked cars are enough to learn it. Until it has seen
+    enough vehicles at different distances (or when the picture has no depth, as seen from straight above), the one scale of the
+    rule is used: `metres_per_px`, the rule's "metres across the picture" over the picture width."""
     kind = 'speeding'
     subject = 'vehicle'
 
     def __init__(self, zones, rule, limit_kmh, metres_per_px, scale=1.0):
         super().__init__(zones, rule, scale)
         self.limit_kmh, self.metres_per_px = limit_kmh, metres_per_px
+        self._seen = {}                  # track id -> (feet row, box height, last seconds): the latest of each vehicle seen
+        self._ground = None              # (a, b): box height = a x feet row + b, once learned
+        self._fitted = None              # when it was last worked out
+
+    @property
+    def calibrated(self):
+        return self._ground is not None
+
+    def _metres_at(self, row):
+        a, b = self._ground
+        return SPEED_CAR_HEIGHT_M / max(SPEED_MIN_HEIGHT_PX * self.scale, a * row + b)
+
+    def _learn(self, seconds, tracks):
+        for tid, x1, y1, x2, y2, conf in tracks:
+            if conf >= SPEED_CAL_CONF and y2 - y1 >= SPEED_MIN_HEIGHT_PX * self.scale:
+                self._seen[int(tid)] = (float(y2), float(y2 - y1), seconds)
+        for tid in [t for t, v in self._seen.items() if seconds - v[2] > SPEED_CAL_KEEP_SECONDS]:
+            del self._seen[tid]
+        if self._fitted is not None and seconds - self._fitted < SPEED_CAL_EVERY:
+            return
+        self._fitted = seconds
+        pts = np.array([(v[0], v[1]) for v in self._seen.values()], dtype=float)
+        if len(pts) < SPEED_CAL_MIN_VEHICLES:
+            return
+        for _ in range(3):                                   # a line through (row, height), leaving out what is far off it
+            if len(pts) < SPEED_CAL_MIN_VEHICLES:
+                self._ground = None
+                return
+            if float(np.ptp(pts[:, 0])) < 1.0:                    # every vehicle on one row: no line to fit
+                self._ground = None
+                return
+            a, b = np.polyfit(pts[:, 0], pts[:, 1], 1)
+            off = np.abs(pts[:, 1] - (a * pts[:, 0] + b))
+            keep = off <= max(3.0, 2.5 * float(np.median(off)))
+            if keep.all():
+                break
+            pts = pts[keep]
+        rows, heights = pts[:, 0], pts[:, 1]
+        # The vehicles must be at different distances (feet rows well apart, heights clearly different), and nearer must be taller.
+        spread_ok = rows.max() - rows.min() >= 1.2 * float(np.median(heights)) and heights.max() >= SPEED_CAL_DEPTH * heights.min()
+        self._ground = (float(a), float(b)) if spread_ok and a > 0 else None
 
     def update(self, seconds, tracks):
-        """The alert carries `speed` (km/h) and `limit`. The speed is rough: one scale for the whole picture, so a vehicle
-        near the camera reads fast and one far away reads slow."""
+        """The alert carries `speed` (km/h) and `limit`; `ground` says whether the speed is in ground metres learned from the
+        vehicles in view (the usual case) or from the one scale of the rule."""
         info, events = {}, []
+        self._learn(seconds, tracks)
+        ground = self._ground is not None
         for tid, x1, y1, x2, y2, conf in tracks:
             tid = int(tid)
             st = self.state.setdefault(tid, _Watch())
@@ -377,10 +440,10 @@ class SpeedingRule(_SustainedRule):
             zone = _in_zones(self.zones, foot)
             if zone is not None:
                 st.trail.add(seconds, foot, y2 - y1)
-            measured = st.trail.speed(seconds) if zone is not None else None
-            kmh = measured[0] * self.metres_per_px * 3.6 if measured else 0.0
+            measured = st.trail.speed(seconds, metres_at=self._metres_at if ground else None) if zone is not None else None
+            kmh = (measured[0] * (1.0 if ground else self.metres_per_px) * 3.6) if measured else 0.0
             if self._hold(st, seconds, kmh > self.limit_kmh, conf):
-                events.append(self._event(tid, seconds, zone, st, speed=round(kmh, 1), limit=self.limit_kmh))
+                events.append(self._event(tid, seconds, zone, st, speed=round(kmh, 1), limit=self.limit_kmh, ground=ground))
             info[tid] = _info(flagged=st.flagged and kmh > self.limit_kmh, zone=zone.id if zone else None)
         self._forget(seconds)
         return info, events
