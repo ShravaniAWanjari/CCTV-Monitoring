@@ -685,6 +685,8 @@ COLLIDE_MIN_PX = 24             # objects narrower than this (far off) are too s
 COLLIDE_MERGED = 0.7            # one box covering this much of each of two vehicles about to touch: the detector merged them
 COLLIDE_SETTLE = 1.0            # after contact, wait this long, then watch this long again (COLLIDE_SETTLE) whether the
 COLLIDE_STAYED = 0.6            # striker is still there: a box covering this much of where it hit, in at least half the frames.
+COLLIDE_TOGETHER_GAP = 0.25     # two vehicles that hit and are still this close (in the smaller one's widths) at the place of the impact...
+COLLIDE_TOGETHER_SHARE = 0.75   # ...in this share of the frames afterwards: a crash even if the striker backs off. In a pass they are well apart.
                                 # A crash stops it; in a near miss whose boxes only touched in the picture it drives on.
 
 
@@ -895,7 +897,7 @@ class CollisionRule(_SustainedRule):
             pair = frozenset((hit['striker'][0], hit['other']))
             if not self._known(seconds, hit['union'], pair):
                 self._incidents.append((seconds, hit['union'], pair))
-                self._pending.append(dict(hit, t0=seconds, seen=0, stayed=0, knocked=0))
+                self._pending.append(dict(hit, t0=seconds, seen=0, stayed=0, knocked=0, together=0))
         # judge each contact: did the striker stay where it hit?
         for p in list(self._pending):
             age = seconds - p['t0']
@@ -906,6 +908,15 @@ class CollisionRule(_SustainedRule):
                 p['stayed'] += bool(there)
                 p['conf'] = max([p['conf']] + there)        # what stayed is as sure as its best detection, not its weakest
                 p['knocked'] += p['other_still'] and self._knocked(p['other_box'], p['other_kind'], items, age)
+                if kind == 'vehicle' and p['other_kind'] == 'vehicle':
+                    # Two vehicles that hit and are still side by side at the place of the impact: the one that struck may back off a
+                    # little (a forklift recoiling), but in a pass they are well apart a second later.
+                    here = [(q, c) for _, k, q, c in items if k == 'vehicle' and _gap(q, p['union']) <= COLLIDE_NEAR * max(1.0, q[2] - q[0])]
+                    pair = [(a, b) for i, (a, _) in enumerate(here) for b, _ in here[i + 1:]
+                            if _gap(a, b) <= COLLIDE_TOGETHER_GAP * max(1.0, min(a[2] - a[0], b[2] - b[0]))]
+                    if pair:
+                        p['together'] += 1
+                        p['conf'] = max(p['conf'], min(c for _, c in here))
             wait = 4 * COLLIDE_SETTLE if self.near_miss else 2 * COLLIDE_SETTLE     # a near miss waits for any crash to be judged
             if age < wait:
                 info.update({tid: _info(flagged=False, zone=p['zone'].id) for tid in (p['striker'][0], p['other']) if tid in info})
@@ -917,7 +928,7 @@ class CollisionRule(_SustainedRule):
                        for t, c in self._crash_log):
                     continue                                            # it ended in a crash: the crash rule's alert
             else:
-                crash = p['seen'] > 0 and (p['stayed'] * 2 >= p['seen'] or p['knocked'] >= 2)
+                crash = p['seen'] > 0 and (p['stayed'] * 2 >= p['seen'] or p['knocked'] >= 2 or p['together'] >= COLLIDE_TOGETHER_SHARE * p['seen'])
                 if not crash:
                     continue                                            # it drove on and nothing was knocked: a near miss
             st = _Watch(since=p['t0'], last_seen=seconds, frames=max(0, p['stayed'] - 1))   # the frames it was seen to stay count

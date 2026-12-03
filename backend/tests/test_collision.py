@@ -1,4 +1,7 @@
 """Two objects colliding, on made-up tracks: touching, on the same patch of ground, after closing in, and the striker stays."""
+import numpy as np
+
+from cctv.intrusion import ZonePx
 from cctv.moverules import CollisionRule
 from cctv.zonerules import build_engine, settings_for
 from test_move_rules import FULL, H, V, W, box, person, rule, run
@@ -87,6 +90,33 @@ def head_on_with_one_driving_at_the_camera(n=40):
 def test_a_vehicle_driving_at_the_camera_that_grows_a_lot_between_frames_is_still_a_crash():
     alerts = run(CollisionRule([FULL], rule()), head_on_with_one_driving_at_the_camera())
     assert len(alerts) == 1
+
+
+def test_the_forklift_and_van_crash_as_a_cpu_service_sees_it_is_a_crash():
+    """What the detection service on a CPU (960 px) gave the collision rule for the forklift and van video (3024 x 1686, 13 frames a
+    second, every third frame): they hit at about 3.1 s, the forklift backs away for the next seconds and the van turns, and the two
+    stay side by side. The striker does not "stay where it hit", so this was judged a near miss and no alert came."""
+    import json
+    from pathlib import Path
+    frames = json.loads((Path(__file__).parent / 'data' / 'collision_forklift_van_cpu.json').read_text())
+    w, h = 3024, 1686
+    zone = ZonePx(id='z', name='Yard', points=np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype=np.int32), points_pct=[[0, 0], [100, 0], [100, 100], [0, 100]])
+    engine = CollisionRule([zone], rule(), scale=w / 1280)
+    alerts = []
+    for seconds, tracks in frames:
+        _, events = engine.update(seconds, [tuple(t) for t in tracks])
+        alerts += [e for e in events if e['type'] == 'alert']
+    assert len(alerts) == 1 and 2.5 < alerts[0]['contact_seconds'] < 3.5
+
+
+def test_two_vehicles_that_meet_and_then_go_their_own_ways_are_not_a_crash():
+    # the same meeting, but both drive on in the direction they came from and are well apart a second later
+    frames = []
+    for k in range(30):
+        a = 300 + 60 * k if 300 + 60 * k + 100 < 900 - 100 else None
+        frames.append([box(V + 1, 900 + 60 * max(0, k - 5), 500, 200, 120), box(V + 2, min(300 + 60 * k, 700), 500, 200, 120)] if k < 6 else
+                      [box(V + 1, 900 + 80 * (k - 5), 500, 200, 120), box(V + 2, 700 - 80 * (k - 5), 500, 200, 120)])
+    assert run(CollisionRule([FULL], rule()), frames) == []
 
 
 def test_a_person_walking_into_a_parked_vehicle_is_not_struck():
